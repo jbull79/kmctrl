@@ -10,7 +10,7 @@ other machine without admin rights.
 
 ## Download
 
-**[⬇ KMctrl 1.0.1 — download the app](https://github.com/jbull79/kmctrl/releases/download/v1.0.1/KMctrl-1.0.1.zip)** · [all releases](https://github.com/jbull79/kmctrl/releases)
+**[⬇ KMctrl 1.0.2 — download the app](https://github.com/jbull79/kmctrl/releases/download/v1.0.2/KMctrl-1.0.2.zip)** · [all releases](https://github.com/jbull79/kmctrl/releases)
 
 Unsigned, ad-hoc, **Apple Silicon only** (won't run on Intel). macOS quarantines
 downloaded unsigned apps — clear it (no admin needed on your own files):

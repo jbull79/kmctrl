@@ -11,13 +11,18 @@ final class TransportConnector {
     private let connectTimeout: TimeInterval = 6
     /// For an address with others still to try: a LAN answers in milliseconds.
     private let otherAddressTimeout: TimeInterval = 2
+    /// The handshake on an address with others still to try. On a LAN it takes milliseconds;
+    /// the last address gets the full 15 s (the other Mac may be showing a Keychain prompt).
+    var otherHandshakeTimeout: TimeInterval = 4
     /// Opens the raw socket. Tests replace it to see which thread it runs on.
     var openSocket: @Sendable (String, UInt16, TimeInterval) throws -> POSIXByteStream = POSIXByteStream.connect
     /// Finds where the peer listens, waiting up to the given seconds. Tests replace it.
     var lookup: @MainActor (NWEndpoint, TimeInterval) async -> PeerAddresses? = TransportConnector.addresses
 
     /// Connect + handshake to `peer`, returning a ready, authenticated link. `lookupLimit` is
-    /// how long to wait for the peer's address.
+    /// how long to wait for the peer's address. Each address is tried in turn until one both
+    /// connects and completes the handshake: a Mac on Ethernet and Wi-Fi has been seen taking
+    /// the connection on one and then passing no data.
     func connect(to peer: Peer, localName: String, lookupLimit: TimeInterval = 4) async throws -> PeerLink {
         let lookupStart = Date()
         let found = await lookup(peer.endpoint, lookupLimit)
@@ -27,27 +32,28 @@ final class TransportConnector {
             throw LinkError.addressNotFound(peer.name)
         }
         DebugLog.log("connect: found \(peer.name) at \(found.hosts.joined(separator: ", ")) port \(found.port) in \(lookupMs) ms")
-        // Off the main thread: a Mac that doesn't answer holds this for the whole timeout,
-        // and reconnecting repeats it, with Disconnect the only way out.
         let open = openSocket
-        let timeouts = found.hosts.indices.map { $0 == found.hosts.count - 1 ? connectTimeout : otherAddressTimeout }
-        let name = peer.name
-        let (stream, host) = try await Task.detached(priority: .userInitiated) { () throws -> (POSIXByteStream, String) in
-            for (host, timeout) in zip(found.hosts, timeouts) {
-                if let stream = try? open(host, found.port, timeout) { return (stream, host) }
+        var lastError: Error?
+        for (i, host) in found.hosts.enumerated() {
+            let isLast = i == found.hosts.count - 1
+            let timeout = isLast ? connectTimeout : otherAddressTimeout
+            // Off the main thread: a Mac that doesn't answer holds this for the whole timeout,
+            // and reconnecting repeats it, with Disconnect the only way out.
+            guard let stream = try? await Task.detached(priority: .userInitiated, operation: {
+                try open(host, found.port, timeout)
+            }).value else { continue }
+            let link = PeerLink(stream: stream)
+            do {
+                try await link.start()
+                try await link.handshake(localName: localName, timeout: isLast ? 15 : otherHandshakeTimeout)   // validates the path end-to-end
+                return link
+            } catch {
+                DebugLog.log("connect: \(host):\(found.port) failed — \(error.localizedDescription)", .warn)
+                link.cancel()
+                lastError = error
             }
-            throw LinkError.unreachable(name, found.hosts)
-        }.value
-        let link = PeerLink(stream: stream)
-        do {
-            try await link.start()
-            try await link.handshake(localName: localName)   // validates the path end-to-end
-            return link
-        } catch {
-            DebugLog.log("connect: \(host):\(found.port) failed — \(error.localizedDescription)", .warn)
-            link.cancel()
-            throw error
         }
+        throw lastError ?? LinkError.unreachable(peer.name, found.hosts)
     }
 
     /// Resolve a peer's endpoint to a display "host:port" string (Bonjour → IP).

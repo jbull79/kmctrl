@@ -79,7 +79,8 @@ final class ControlManager: ObservableObject {
 
     private let pathMonitor = NWPathMonitor()
     private var pathMonitorStarted = false
-    private var lastBoundIP: String?
+    /// The LAN addresses the listener took; a change in any of them rebinds it.
+    private var lastBoundIPs: [String] = []
     private var rebindTask: Task<Void, Never>?
 
     init(settings: AppSettings) {
@@ -93,7 +94,7 @@ final class ControlManager: ObservableObject {
         DebugLog.log("services: starting as '\(settings.deviceName)', listen port \(settings.port)")
         discovery.ownServiceName = settings.deviceName
         receiver.start(serviceName: settings.deviceName, port: settings.port)
-        lastBoundIP = LocalNetwork.ipv4Address()
+        lastBoundIPs = LocalNetwork.ipv4Addresses()
         discovery.start()
         startPathMonitorIfNeeded()
     }
@@ -116,13 +117,13 @@ final class ControlManager: ObservableObject {
     }
 
     private func handlePathChange() {
-        guard LocalNetwork.ipv4Address() != lastBoundIP else { return }
+        guard LocalNetwork.ipv4Addresses() != lastBoundIPs else { return }
         rebindTask?.cancel()
         rebindTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 800_000_000)
             guard let self, !Task.isCancelled else { return }
-            let settled = LocalNetwork.ipv4Address()
-            guard settled != self.lastBoundIP else { return }
+            let settled = LocalNetwork.ipv4Addresses()
+            guard settled != self.lastBoundIPs else { return }
             DebugLog.log("network: LAN address changed — rebinding listener", .warn)
             self.restartServices()
         }
@@ -291,7 +292,11 @@ final class ControlManager: ObservableObject {
     private func keepArrangement(_ raw: ArrangementSnapshot?, from name: String) {
         guard let raw else { return }
         guard let a = raw.sanitized else {
-            DebugLog.log("control: ignoring an impossible monitor arrangement from \(name)", .warn); return
+            // Say what was wrong with it: this line alone didn't show that the other Mac's
+            // displays were asleep (no monitors, an empty tile).
+            let tile = raw.tile.prefix(4).map { String(format: "%.0f", $0) }.joined(separator: ", ")
+            DebugLog.log("control: ignoring an impossible monitor arrangement from \(name) (\(raw.monitors.count) monitors, tile \(tile))", .warn)
+            return
         }
         if settings.controllerArrangement != a { settings.controllerArrangement = a }
         if settings.controllerArrangementFrom != name { settings.controllerArrangementFrom = name }

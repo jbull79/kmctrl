@@ -56,6 +56,18 @@ enum LocalNetwork {
     /// interface in macOS's own order, skipping loopback, peer-to-peer links and VPN /
     /// Tailscale tunnels. Returns nil if offline.
     static func ipv4Address() -> String? { ipv4Candidates().first?.ip }
+
+    /// Every LAN IPv4 address, best first. The listener takes each, so a Mac on Ethernet and
+    /// Wi-Fi at once can be reached on either. Never a VPN or tunnel (see `isTunnelOrVirtual`).
+    static func ipv4Addresses() -> [String] { lanAddresses(ipv4Candidates()) }
+
+    /// Without repeats, and without self-assigned (169.254/16) addresses, which no other Mac
+    /// on the LAN would use.
+    static func lanAddresses(_ candidates: [(name: String, ip: String)]) -> [String] {
+        var out: [String] = []
+        for c in candidates where !c.ip.hasPrefix("169.254.") && !out.contains(c.ip) { out.append(c.ip) }
+        return out
+    }
 }
 
 /// The system's interface ranking (what `scutil --nwi` shows), kept current by a path

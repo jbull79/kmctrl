@@ -427,7 +427,9 @@ final class ControlHost: ObservableObject {
         let monitors = HandoffMonitor.current()
         let found = HandoffAnchor.resolve(saved: controlDisplayIdentity, savedID: controlDisplayID, among: monitors)
         let wanted = controlDisplayIdentity?.name ?? "display \(controlDisplayID)"
-        if found == nil, controlDisplayIdentity != nil {
+        if monitors.isEmpty {
+            DebugLog.log("control host: this Mac's displays are asleep — the hand-off edge is set when they wake")
+        } else if found == nil, controlDisplayIdentity != nil {
             DebugLog.log("control host: hand-off monitor \(wanted) isn't connected — using the main display until it's back", .warn)
         } else if let found, found != controlDisplayID {
             DebugLog.log("control host: hand-off monitor \(wanted) is now display \(found) (saved as \(controlDisplayID))")
@@ -473,6 +475,13 @@ final class ControlHost: ObservableObject {
     /// before), re-arm the other Mac's return stretch, and move the edge watcher / tap to it.
     private func relayOut(remote: ScreenGeometry? = nil, because why: String) {
         guard state != .idle, let current = remoteScreen else { return }
+        // Displays going to sleep look like every monitor being unplugged. Keep the edge as it
+        // is: nobody can reach it, and waking them re-lays it out.
+        guard !HandoffMonitor.current().isEmpty else {
+            if let remote { remoteScreen = remote }
+            DebugLog.log("control host: \(why), but this Mac's displays are asleep — keeping the hand-off edge until they wake")
+            return
+        }
         DebugLog.log("control host: \(why) — re-laying out the hand-off edge")
         let setup = layOutHandoff(remote: remote ?? current)
         sendOnQueue(ControlEvent(kind: .edgeSetup, setup: setup))
@@ -658,7 +667,11 @@ final class ControlHost: ObservableObject {
     private func startEdgeWatcher() {
         stopEdgeWatcher()
         guard let layout = handoff, !layout.portals.isEmpty else {
-            DebugLog.log("control host: edge switch off — the other screen doesn't touch any monitor edge in the arrangement", .warn)
+            if handoff?.displaysAsleep == true {
+                DebugLog.log("control host: edge switch waits for this Mac's displays to wake")
+            } else {
+                DebugLog.log("control host: edge switch off — the other screen doesn't touch any monitor edge in the arrangement", .warn)
+            }
             return
         }
         let portals = layout.portals

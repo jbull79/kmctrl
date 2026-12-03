@@ -99,6 +99,37 @@ final class TransportOrderTests: XCTestCase {
         XCTAssertEqual(tried.values, ["10.0.0.9:51236 2.0", "10.0.0.7:51236 6.0"])
     }
 
+    /// Seen on 3 December: home's Ethernet address took the connection, then nothing came
+    /// through for 15 s, and the connect gave up without trying home's Wi-Fi address. A
+    /// connection that fails its handshake moves on to the next address too.
+    @MainActor
+    func testAStalledHandshakeMovesOnToTheNextAddress() async {
+        let tried = LockedStrings()
+        let connector = TransportConnector()
+        connector.lookup = { _, _ in PeerAddresses(hosts: ["10.0.0.9", "10.0.0.7"], port: 51236) }
+        connector.openSocket = { host, _, _ in
+            tried.append(host)
+            guard host == "10.0.0.9" else { throw LinkError.closed }
+            var fds: [Int32] = [0, 0]
+            guard socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0 else { throw LinkError.closed }
+            Darwin.close(fds[1])                       // the far end goes quiet at once
+            return POSIXByteStream(fd: fds[0])
+        }
+        let peer = Peer.bonjour(endpoint: .service(name: "x", type: "_kmctrl._tcp", domain: "local.", interface: nil))
+
+        _ = try? await connector.connect(to: peer, localName: "test")
+
+        XCTAssertEqual(tried.values, ["10.0.0.9", "10.0.0.7"])
+    }
+
+    /// The listener takes every LAN address, in macOS's order, never a self-assigned one twice
+    /// or at all.
+    func testTheListenerTakesEveryLANAddress() {
+        let found = [(name: "en9", ip: "192.168.1.249"), (name: "en0", ip: "192.168.1.68"),
+                     (name: "en5", ip: "169.254.10.2"), (name: "en0", ip: "192.168.1.68")]
+        XCTAssertEqual(LocalNetwork.lanAddresses(found), ["192.168.1.249", "192.168.1.68"])
+    }
+
     /// Home is on Ethernet (.249, listening) and Wi-Fi (.68) at once, and Bonjour gives both.
     /// The address the listener names goes first; a name that isn't one of them changes nothing.
     func testTheListeningAddressIsDialledFirst() {

@@ -195,9 +195,15 @@ struct HandoffLayout: Equatable {
         }
     }
 
-    /// For the controlled Mac: this Mac's monitors, the tile and the portals.
-    func snapshot() -> ArrangementSnapshot {
-        ArrangementSnapshot(
+    /// No monitors to lay out: CoreGraphics lists no active display while every display sleeps
+    /// (it lists them again when they wake, and that change re-lays the edge out).
+    var displaysAsleep: Bool { monitors.isEmpty }
+
+    /// For the controlled Mac: this Mac's monitors, the tile and the portals. Nil while this
+    /// Mac's displays sleep: there is nothing to show, and the other Mac keeps the last one.
+    func snapshot() -> ArrangementSnapshot? {
+        guard !displaysAsleep else { return nil }
+        return ArrangementSnapshot(
             monitors: monitors.map { .init(screen: $0.screen, name: $0.name) },
             tile: [tile.minX, tile.minY, tile.width, tile.height],
             links: portals.compactMap { p in

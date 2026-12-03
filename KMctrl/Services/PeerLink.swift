@@ -64,11 +64,11 @@ final class PeerLink: @unchecked Sendable {
     /// impersonation) and the ephemeral DH is bound to that identity (no MITM).
     /// `identity` defaults to the persisted Keychain key in the app; tests inject their own
     /// so the handshake can run without the Keychain.
-    func handshake(localName: String,
+    func handshake(localName: String, timeout: TimeInterval = 15,
                    identity: Curve25519.Signing.PrivateKey = CryptoService.identitySigningKey()) async throws {
         // Reap connections that open but stall before authenticating (slow-loris), then
         // relax the timeout so legit transfers and accept-prompt waits aren't cut off.
-        stream.setReadTimeout(15)
+        stream.setReadTimeout(timeout)
         defer { stream.setReadTimeout(0) }
         let ephemeral = Curve25519.KeyAgreement.PrivateKey()
         let ephemeralPub = ephemeral.publicKey.rawRepresentation

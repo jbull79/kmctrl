@@ -87,7 +87,7 @@ final class BonjourResolver: NSObject, NetServiceDelegate, @unchecked Sendable {
     }
 
     /// IPv4 addresses from NetService's sockaddr list, in order and without repeats, with
-    /// self-assigned (169.254/16) ones last. The listener takes IPv4 only, on one LAN address.
+    /// self-assigned (169.254/16) ones last. The listener takes IPv4 only, on its LAN addresses.
     static func ipv4Hosts(_ addresses: [Data]) -> [String] {
         var lan: [String] = [], selfAssigned: [String] = []
         for data in addresses where data.count >= MemoryLayout<sockaddr_in>.size {

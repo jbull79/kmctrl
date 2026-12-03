@@ -232,8 +232,8 @@ final class HandoffLayoutBetweenTests: XCTestCase {
     }
 
     func testTheSnapshotSaysItSitsBetween() {
-        XCTAssertEqual(layout.snapshot().between, true)
-        XCTAssertNil(Desk.layout().snapshot().between)
+        XCTAssertEqual(layout.snapshot()!.between, true)
+        XCTAssertNil(Desk.layout().snapshot()!.between)
     }
 
     /// Drawn in the gap: the right monitor moves out of the way, the left one stays.
@@ -263,7 +263,7 @@ final class HandoffLayoutBetweenTests: XCTestCase {
 /// The controller's arrangement as the controlled Mac receives it.
 final class ArrangementSnapshotTests: XCTestCase {
     func testSnapshotDescribesTheDesk() throws {
-        let s = Desk.layout().snapshot()
+        let s = Desk.layout().snapshot()!
         XCTAssertEqual(s.monitors.map(\.name), ["Ultrawide", "Work 24"])
         XCTAssertEqual(s.links.count, 2)
         XCTAssertEqual(s.tile.count, 4)
@@ -272,33 +272,43 @@ final class ArrangementSnapshotTests: XCTestCase {
         XCTAssertEqual(back.sanitized, s)
     }
 
+    /// While its displays sleep a Mac has no active display (CoreGraphics lists none), so the
+    /// arrangement had no monitors and an empty tile, and the controlled Mac logged it as
+    /// impossible every night. Nothing is sent instead.
+    func testNoArrangementWhileTheDisplaysSleep() {
+        let asleep = Desk.layout(monitors: [])
+        XCTAssertTrue(asleep.displaysAsleep)
+        XCTAssertNil(asleep.snapshot())
+        XCTAssertFalse(Desk.layout().displaysAsleep)
+    }
+
     func testAnImpossibleTileIsRejected() {
-        var s = Desk.layout().snapshot()
+        var s = Desk.layout().snapshot()!
         s.tile = [0, .nan, 10, 10]
         XCTAssertNil(s.sanitized)
     }
 
     func testAnImpossibleMonitorIsRejected() {
-        var s = Desk.layout().snapshot()
+        var s = Desk.layout().snapshot()!
         s.monitors[0].screen.width = -5
         XCTAssertNil(s.sanitized)
     }
 
     func testTooManyMonitorsIsRejected() {
-        var s = Desk.layout().snapshot()
+        var s = Desk.layout().snapshot()!
         s.monitors = Array(repeating: s.monitors[0], count: ArrangementSnapshot.maxMonitors + 1)
         XCTAssertNil(s.sanitized)
     }
 
     func testLinksToMissingMonitorsOrBadSpansAreDropped() throws {
-        var s = Desk.layout().snapshot()
+        var s = Desk.layout().snapshot()!
         s.links.append(.init(monitor: 9, edge: .top, span: [0, 10]))
         s.links.append(.init(monitor: 0, edge: .top, span: [10, 0]))
         XCTAssertEqual(try XCTUnwrap(s.sanitized).links.count, 2)
     }
 
     func testNamesAreCleanedUp() throws {
-        var s = Desk.layout().snapshot()
+        var s = Desk.layout().snapshot()!
         s.monitors[0].name = "Evil\u{202E}\nName" + String(repeating: "x", count: 200)
         let name = try XCTUnwrap(s.sanitized).monitors[0].name
         XCTAssertFalse(name.contains("\n"))
