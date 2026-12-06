@@ -114,6 +114,44 @@ final class ClipboardSyncBehaviourTests: XCTestCase {
         XCTAssertEqual(pb.string(forType: .string), "late")
     }
 
+    /// Driving one Mac, then going straight on to another: the first hands its clipboard back
+    /// after the second session is already active, and it goes on to the second Mac.
+    func testAHandBackAfterMovingOnIsAcceptedAndPassedOn() async {
+        let sync = makeSync()
+        sync.setActive(true, sessionFingerprint: "fp-b")
+        sync.setActive(true, sessionFingerprint: "fp-c")      // moved on to C
+        copy("mine")
+        sync.receive(ClipboardPayload(text: "from-b", image: nil), from: "fp-b")
+        XCTAssertEqual(pb.string(forType: .string), "from-b")
+        sync.pushNow(reason: "followed the keyboard"); await settle()
+        XCTAssertEqual(sent.map { $0.0.text }, ["from-b"])
+        XCTAssertEqual(sent.map { $0.1 }, ["fp-c"])
+    }
+
+    func testOnlyTheLastSessionsMacStaysAcceptedAfterAGrace() async {
+        let sync = makeSync(graceSeconds: 0.2)
+        sync.setActive(true, sessionFingerprint: "fp-b")
+        sync.setActive(true, sessionFingerprint: "fp-c")
+        await settle(300)
+        copy("mine")
+        sync.receive(ClipboardPayload(text: "stale-b", image: nil), from: "fp-b")
+        XCTAssertEqual(pb.string(forType: .string), "mine")
+        sync.receive(ClipboardPayload(text: "from-c", image: nil), from: "fp-c")
+        XCTAssertEqual(pb.string(forType: .string), "from-c")
+    }
+
+    func testEndingAnotherMacsSessionLeavesTheActiveOneAlone() {
+        let sync = makeSync()
+        sync.setActive(true, sessionFingerprint: "fp-c")
+        sync.deactivate(ifSession: "fp-b")
+        copy("mine")
+        sync.receive(ClipboardPayload(text: "from-c", image: nil), from: "fp-c")
+        XCTAssertEqual(pb.string(forType: .string), "from-c")
+        XCTAssertEqual(sync.activeFingerprint, "fp-c")
+        sync.deactivate(ifSession: "fp-c")
+        XCTAssertNil(sync.activeFingerprint)
+    }
+
     func testReceiveIgnoredWhenNoSessionEver() {
         let sync = makeSync()
         copy("mine")

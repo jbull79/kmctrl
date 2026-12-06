@@ -1,12 +1,12 @@
 import SwiftUI
 
-/// Single-screen KMctrl: control another Mac, and allow this Mac to be controlled.
+/// Single-screen KMctrl: control other Macs, and allow this Mac to be controlled.
 struct ContentView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var manager: ControlManager
     @EnvironmentObject private var discovery: DiscoveryService
-    @EnvironmentObject private var host: ControlHost
+    @EnvironmentObject private var hub: ControlHub
     // Mirror the accept-control switch through UserDefaults so every window (main, Settings,
     // menu bar) refreshes live — @Published alone doesn't redraw a non-key background window.
     @AppStorage(AppSettings.Keys.control) private var acceptControl = false
@@ -57,8 +57,8 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: Theme.s2) {
             SectionLabel("Control a device")
 
-            if host.state != .idle {
-                activeHostCard
+            ForEach(hub.active) { host in
+                HostCard(host: host, name: hub.name(of: host), regrabEnabled: settings.regrabHotkeyEnabled)
             }
 
             if discovery.peers.isEmpty {
@@ -83,66 +83,12 @@ struct ContentView: View {
                 }
             }
             Spacer()
-            Button("Control") { startControl(peer) }
-                .disabled(host.state != .idle)
+            Button("Control") { hub.connect(to: peer, localName: settings.deviceName) }
+                .disabled((hub.host(named: peer.name)?.state ?? .idle) != .idle)
         }
         .padding(Theme.s3)
         .background(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous).fill(Theme.cardFill))
         .overlay(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
-    }
-
-    private var activeHostCard: some View {
-        VStack(alignment: .leading, spacing: Theme.s2) {
-            HStack(spacing: Theme.s2) {
-                StatusDot(color: host.state == .capturing ? .green : .orange)
-                Text(hostStatusText).fontWeight(.medium)
-                Spacer()
-                if host.state != .connecting {
-                    Button("Wake screen") { host.wakeRemoteDisplay() }
-                        .help("Wake the other Mac's display")
-                }
-                Button("Disconnect") { host.disconnect() }
-            }
-            if let err = host.lastError { Text(err).font(.caption).foregroundStyle(.red) }
-            if host.state == .connected {
-                Button { host.beginCapture() } label: {
-                    Label("Start controlling", systemImage: "cursorarrow.rays").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                Text("Your keyboard & mouse drive \(host.peerName ?? "the other Mac"). Press ⌃⌥⌘ to release\(settings.regrabHotkeyEnabled ? " · \(HotkeyMonitor.label) re-grabs" : "").")
-                    .font(.caption).foregroundStyle(.secondary)
-            } else if host.state == .capturing {
-                Text("Controlling \(host.peerName ?? "") — press ⌃⌥⌘ to release.")
-                    .font(.caption).foregroundStyle(.green)
-            }
-        }
-        .padding(Theme.s3)
-        .background(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous).fill(Theme.cardFill))
-        .overlay(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous).strokeBorder(Color.accentColor.opacity(0.5), lineWidth: 1))
-    }
-
-    private var hostStatusText: String {
-        switch host.state {
-        case .idle: return ""
-        case .connecting:
-            return host.reconnecting ? "Connection lost — reconnecting to \(host.peerName ?? "")…"
-                                     : "Connecting to \(host.peerName ?? "")…"
-        case .connected: return "Connected to \(host.peerName ?? "")"
-        case .capturing: return "Controlling \(host.peerName ?? "")"
-        }
-    }
-
-    private func startControl(_ peer: Peer) {
-        host.edgeModeEnabled = settings.useEdgeMode   // window mode unless edge mode is on
-        host.pointerEdgeSwitch = settings.pointerEdgeSwitch   // switch at the edge without permissions
-        host.returnAtEdge = settings.returnAtEdge             // push back across to return
-        host.handoffOffsetMM = settings.handoffOffsetMM       // where the other screen sits on the edge
-        host.remoteScreenFallback = settings.remoteScreen
-        host.onRemoteScreen = { settings.remoteScreen = $0 }  // remember its size for the arrangement
-        host.controlEdge = settings.controlEdge
-        host.controlDisplayID = settings.handoffDisplayID
-        host.controlDisplayIdentity = settings.handoffDisplayIdentity
-        host.connect(to: peer, localName: settings.deviceName)
     }
 
     // MARK: Be controlled
@@ -172,5 +118,52 @@ struct ContentView: View {
         .padding(Theme.s3)
         .background(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous).fill(Theme.cardFill))
         .overlay(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+    }
+}
+
+/// One open session: its state, and the buttons for it.
+private struct HostCard: View {
+    @ObservedObject var host: ControlHost
+    let name: String
+    let regrabEnabled: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.s2) {
+            HStack(spacing: Theme.s2) {
+                StatusDot(color: host.state == .capturing ? .green : .orange)
+                Text(statusText).fontWeight(.medium)
+                Spacer()
+                if host.state != .connecting {
+                    Button("Wake screen") { host.wakeRemoteDisplay() }
+                        .help("Wake \(name)'s display")
+                }
+                Button("Disconnect") { host.disconnect() }
+            }
+            if let err = host.lastError { Text(err).font(.caption).foregroundStyle(.red) }
+            if host.state == .connected {
+                Button { host.beginCapture() } label: {
+                    Label("Start controlling", systemImage: "cursorarrow.rays").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                Text("Your keyboard & mouse drive \(name). Press ⌃⌥⌘ to release\(regrabEnabled ? " · \(HotkeyMonitor.label) re-grabs" : "").")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if host.state == .capturing {
+                Text("Controlling \(name) — press ⌃⌥⌘ to release.")
+                    .font(.caption).foregroundStyle(.green)
+            }
+        }
+        .padding(Theme.s3)
+        .background(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous).fill(Theme.cardFill))
+        .overlay(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous).strokeBorder(Color.accentColor.opacity(0.5), lineWidth: 1))
+    }
+
+    private var statusText: String {
+        switch host.state {
+        case .idle: return ""
+        case .connecting:
+            return host.reconnecting ? "Connection lost — reconnecting to \(name)…" : "Connecting to \(name)…"
+        case .connected: return "Connected to \(name)"
+        case .capturing: return "Controlling \(name)"
+        }
     }
 }

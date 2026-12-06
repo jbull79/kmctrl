@@ -63,6 +63,22 @@ struct HandoffPortal: Equatable {
     var remoteSide: ScreenEdge { edge.opposite }
 }
 
+/// Another controlled Mac's screen, placed in this Mac's global points (multi-Mac).
+struct HandoffNeighbour: Equatable {
+    var name: String
+    var tile: CGRect
+    var screen: ScreenGeometry
+}
+
+/// Where this controlled Mac's screen touches another's in the arrangement: pushing through
+/// `side` of this screen moves straight on to the other Mac, without coming back first.
+struct HandoffHop: Equatable {
+    var neighbour: String
+    var side: ScreenEdge                    // side of this screen (and its tile) facing the neighbour
+    var span: ClosedRange<Double>           // the shared stretch, this Mac's points along that side
+    var remoteSpan: ClosedRange<Double>     // the same stretch in the controlled Mac's points
+}
+
 /// Where the other Mac's screen sits among this Mac's monitors, and every way across.
 ///
 /// The screen is placed as in Settings: beside an *anchor* monitor's edge, slid along it in
@@ -92,14 +108,19 @@ struct HandoffLayout: Equatable {
     let portals: [HandoffPortal]
     /// The tile sits on a seam, between two of this Mac's monitors.
     let isBetweenMonitors: Bool
+    /// The other controlled Macs' screens, and the ways straight across to those that touch this one.
+    let neighbours: [HandoffNeighbour]
+    let hops: [HandoffHop]
 
-    init(monitors: [HandoffMonitor], remote: ScreenGeometry, anchorID: UInt32, edge: ScreenEdge, offsetMM: Double?) {
+    init(monitors: [HandoffMonitor], remote: ScreenGeometry, anchorID: UInt32, edge: ScreenEdge, offsetMM: Double?,
+         neighbours: [HandoffNeighbour] = []) {
         self.monitors = monitors
         self.remote = remote
         self.edge = edge
+        self.neighbours = neighbours
         guard let anchor = monitors.first(where: { $0.id == anchorID }) ?? monitors.first else {
             self.anchorID = anchorID; self.offsetMM = offsetMM ?? 0
-            tile = .zero; portals = []; isBetweenMonitors = false
+            tile = .zero; portals = []; isBetweenMonitors = false; hops = []
             return
         }
         self.anchorID = anchor.id
@@ -110,6 +131,29 @@ struct HandoffLayout: Equatable {
         let found = Self.portals(monitors: monitors, anchor: anchor, edge: edge, tile: tile, remote: remote)
         portals = found.portals
         isBetweenMonitors = found.between
+        hops = Self.hops(tile: tile, remote: remote, neighbours: neighbours)
+    }
+
+    /// The sides of `tile` that another Mac's tile lies directly against, sharing enough of it.
+    private static func hops(tile: CGRect, remote: ScreenGeometry, neighbours: [HandoffNeighbour]) -> [HandoffHop] {
+        var out: [HandoffHop] = []
+        for n in neighbours where !overlaps(n.tile, tile) {
+            for side in [ScreenEdge.top, .bottom, .left, .right] where touchesBeyond(n.tile, tile, side) {
+                let x = alongIsX(side)
+                guard let shared = overlap(extent(n.tile, alongX: x), extent(tile, alongX: x)),
+                      shared.upperBound - shared.lowerBound >= minStretch else { continue }
+                out.append(HandoffHop(neighbour: n.name, side: side, span: shared,
+                                      remoteSpan: toRemote(shared.lowerBound, alongX: x, tile: tile, remote: remote)
+                                        ... toRemote(shared.upperBound, alongX: x, tile: tile, remote: remote)))
+            }
+        }
+        return out
+    }
+
+    /// Two screens cover the same place (more than where they touch).
+    static func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {
+        let i = a.intersection(b)
+        return !i.isNull && i.width > touch && i.height > touch
     }
 
     static func centredOffsetMM(local: ScreenGeometry, remote: ScreenGeometry, edge: ScreenEdge) -> Double {
@@ -153,8 +197,37 @@ struct HandoffLayout: Equatable {
     }
 
     /// One way back per portal, in the same order: the side of the other screen and its stretch.
+    /// Then one per hop, the way straight on to a neighbouring Mac.
     var returnZones: [ReturnZone] {
         portals.map { ReturnZone(edge: $0.remoteSide, span: [$0.remoteSpan.lowerBound, $0.remoteSpan.upperBound]) }
+            + hops.map { ReturnZone(edge: $0.side, span: [$0.remoteSpan.lowerBound, $0.remoteSpan.upperBound]) }
+    }
+
+    /// The hop a return zone stands for (an index into `hops`), or nil for a way back here.
+    func returnHop(zone: Int?) -> Int? {
+        guard let zone, zone >= portals.count, hops.indices.contains(zone - portals.count) else { return nil }
+        return zone - portals.count
+    }
+
+    /// The pointer left this screen at `q` (its points) through hop `i`: where it enters the
+    /// neighbour's screen (its points), just inside the facing side, at the matching place.
+    func hopEntry(_ i: Int, leaving q: CGPoint) -> CGPoint? {
+        guard hops.indices.contains(i), let n = neighbours.first(where: { $0.name == hops[i].neighbour }) else { return nil }
+        let h = hops[i], alongX = Self.alongIsX(h.side)
+        let r = remote.rect, t = Self.extent(tile, alongX: alongX)
+        let (rMin, rLen) = alongX ? (Double(r.minX), Double(r.width)) : (Double(r.minY), Double(r.height))
+        var a = t.lowerBound + ((alongX ? q.x : q.y) - rMin) / rLen * (t.upperBound - t.lowerBound)
+        a = min(max(a, h.span.lowerBound), h.span.upperBound)
+        let nr = n.screen.rect, nt = Self.extent(n.tile, alongX: alongX)
+        let (nMin, nLen) = alongX ? (Double(nr.minX), Double(nr.width)) : (Double(nr.minY), Double(nr.height))
+        let b = min(max(nMin + (a - nt.lowerBound) / (nt.upperBound - nt.lowerBound) * nLen, nMin), nMin + nLen - 1)
+        let inset = Self.inset
+        switch h.side.opposite {                    // the neighbour's side it comes in through
+        case .left:   return CGPoint(x: nr.minX + inset, y: b)
+        case .right:  return CGPoint(x: nr.maxX - 1 - inset, y: b)
+        case .top:    return CGPoint(x: b, y: nr.minY + inset)
+        case .bottom: return CGPoint(x: b, y: nr.maxY - 1 - inset)
+        }
     }
 
     // MARK: Crossing
@@ -211,7 +284,10 @@ struct HandoffLayout: Equatable {
                     .init(monitor: $0, edge: p.edge, span: [p.span.lowerBound, p.span.upperBound])
                 }
             },
-            between: isBetweenMonitors ? true : nil)
+            between: isBetweenMonitors ? true : nil,
+            others: neighbours.isEmpty ? nil : neighbours.map {
+                .init(name: $0.name, tile: [$0.tile.minX, $0.tile.minY, $0.tile.width, $0.tile.height])
+            })
     }
 
     // MARK: Building

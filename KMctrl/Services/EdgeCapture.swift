@@ -43,8 +43,10 @@ final class EdgeCapture: @unchecked Sendable {
     private let forwardDiscrete: @Sendable (ControlEvent) -> Void
     private let onBegin: @Sendable (PortalHit) -> Void
     private let onEnd: @Sendable () -> Void
+    /// Set while any Mac is being driven (shared by every session): an idle tap doesn't switch then.
+    private let busy: LockedFlag
 
-    init(portals: [HandoffPortal],
+    init(portals: [HandoffPortal], busy: LockedFlag = LockedFlag(),
          forwardMove: @escaping @Sendable (Double, Double, UInt64) -> Void,
          forwardDiscrete: @escaping @Sendable (ControlEvent) -> Void,
          onBegin: @escaping @Sendable (PortalHit) -> Void,
@@ -54,6 +56,7 @@ final class EdgeCapture: @unchecked Sendable {
         self.forwardDiscrete = forwardDiscrete
         self.onBegin = onBegin
         self.onEnd = onEnd
+        self.busy = busy
     }
 
     /// Create + start the tap on its own run-loop thread. Returns false if the tap can't
@@ -98,6 +101,8 @@ final class EdgeCapture: @unchecked Sendable {
     /// another way): stop swallowing local input. Without this the tap kept consuming every
     /// key and click after the other Mac handed control back.
     func release() { setCapturing(false) }
+    /// Start forwarding without a bump: another controlled Mac handed straight on to this one.
+    func capture() { setCapturing(true) }
     private var isCapturing: Bool { lock.lock(); defer { lock.unlock() }; return capturing }
 
     fileprivate func handle(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
@@ -108,6 +113,8 @@ final class EdgeCapture: @unchecked Sendable {
         }
         if !isCapturing {
             if tapSawCapture { watch.forget(); tapSawCapture = false }   // back from the other Mac
+            // Another controlled Mac is being driven: its session has the input, not this one.
+            if busy.value { watch.forget(); return Unmanaged.passUnretained(event) }
             let held = type == .leftMouseDragged || type == .rightMouseDragged || type == .otherMouseDragged
             if let hit = watch.update(point: event.location, buttonsHeld: held, portals: portals,
                                       now: ProcessInfo.processInfo.systemUptime) {   // went across → take control

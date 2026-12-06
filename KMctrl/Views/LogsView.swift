@@ -71,7 +71,7 @@ struct LogsView: View {
                 Text("Log")
             }
         }
-        .formStyle(.grouped)
+        .groupedForm()
     }
 
     private func color(_ l: DebugLog.Level) -> Color {

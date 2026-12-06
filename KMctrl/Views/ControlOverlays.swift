@@ -95,7 +95,7 @@ private struct ControlBadgeView: View {
                 .animation(.easeInOut(duration: 1).repeatForever(autoreverses: true), value: pulse)
             VStack(alignment: .leading, spacing: 0) {
                 Text("Controlled by \(peerName)")
-                    .font(.system(.callout, weight: .semibold))
+                    .font(.callout.weight(.semibold))
                 Text("Hide in Settings → Control")
                     .font(.caption2).foregroundStyle(.secondary)
             }

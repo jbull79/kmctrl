@@ -44,6 +44,11 @@ final class AppSettings: ObservableObject {
     @Published var remoteScreen: ScreenGeometry? {
         didSet { defaults.set(remoteScreen.flatMap { try? JSONEncoder().encode($0) }, forKey: Keys.remoteScreen) }
     }
+    /// Each controlled Mac's place among this Mac's monitors, by name, so several can be placed.
+    /// The single arrangement above (from before several Macs) becomes the first Mac's.
+    @Published var placements: [String: PeerPlacement] {
+        didSet { defaults.set(try? JSONEncoder().encode(placements), forKey: Keys.placements) }
+    }
     /// Controlled Mac: the last controller's monitor arrangement and where this Mac sits in it
     /// (protocol v5), shown read-only in Settings, and that controller's name.
     @Published var controllerArrangement: ArrangementSnapshot? {
@@ -63,7 +68,7 @@ final class AppSettings: ObservableObject {
     /// Multiplier applied to forwarded mouse deltas on the controlling Mac (1.0 = as-is).
     @Published var mouseSensitivity: Double { didSet { defaults.set(mouseSensitivity, forKey: Keys.mouseSensitivity) } }
 
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
 
     /// A value from this app's own saved settings only. `UserDefaults.standard` also reads
     /// launch arguments (`-kmctrl.controlEnabled YES`) and the global domain, which any
@@ -88,6 +93,7 @@ final class AppSettings: ObservableObject {
         static let returnAtEdge = "kmctrl.returnAtEdge"
         static let handoffOffset = "kmctrl.handoffOffsetMM"
         static let remoteScreen = "kmctrl.remoteScreen"
+        static let placements = "kmctrl.placements"
         static let controllerArrangement = "kmctrl.controllerArrangement"
         static let controllerArrangementFrom = "kmctrl.controllerArrangementFrom"
         static let mouseSensitivity = "kmctrl.mouseSensitivity"
@@ -97,13 +103,52 @@ final class AppSettings: ObservableObject {
         static let showControlledBadge = "kmctrl.showControlledBadge"
     }
 
+    /// The single arrangement from before several Macs, if one was ever set.
+    var legacyPlacement: PeerPlacement? {
+        guard handoffDisplayIdentity != nil || handoffOffsetMM != nil || remoteScreen != nil || handoffDisplayID != 0
+        else { return nil }
+        return PeerPlacement(edge: controlEdge, displayID: handoffDisplayID, identity: handoffDisplayIdentity,
+                             offsetMM: handoffOffsetMM, remoteScreen: remoteScreen)
+    }
+
+    /// `name`'s place, making one the first time: the first Mac takes the arrangement from
+    /// before several Macs; any other goes where it overlaps no other Mac's screen.
+    func ensurePlacement(for name: String, monitors: [HandoffMonitor]) -> PeerPlacement {
+        if let p = placements[name] { return p }
+        // Displays asleep: nothing to place against yet, so don't save a place made blind.
+        guard !monitors.isEmpty else {
+            return legacyPlacement ?? PeerPlacement(edge: controlEdge, displayID: 0, identity: nil, offsetMM: nil, remoteScreen: nil)
+        }
+        let taken = placements.values.compactMap { $0.tile(among: monitors) }
+        let p = PeerPlacement.free(monitors: monitors, remote: nil, taken: taken,   // its size comes when it connects
+                                   preferred: placements.isEmpty ? legacyPlacement : nil)
+        placements[name] = p
+        return p
+    }
+
+    /// The other Mac reported its screen: keep it with that Mac's place. Placed while its size
+    /// was a guess, the real screen may now cover another Mac's: move it clear.
+    func remoteScreenChanged(_ screen: ScreenGeometry, for name: String, monitors: [HandoffMonitor] = HandoffMonitor.current()) {
+        guard var p = placements[name], p.remoteScreen != screen else { return }
+        p.remoteScreen = screen
+        let others = placements.filter { $0.key != name }.compactMap { $0.value.tile(among: monitors) }
+        if let t = p.tile(among: monitors), others.contains(where: { HandoffLayout.overlaps($0, t) }) {
+            p = PeerPlacement.snapped(p, monitors: monitors, others: others, snapMM: 0)
+                ?? PeerPlacement.free(monitors: monitors, remote: screen, taken: others, preferred: nil)
+            DebugLog.log("settings: \(name)'s screen would cover another Mac's — moved it beside them")
+        }
+        placements[name] = p
+    }
+
     static let mouseSensitivityRange = 0.25...3.0
     /// 0 (unset) → 1.0; otherwise clamped into `mouseSensitivityRange`.
     static func clampedMouseSensitivity(_ v: Double) -> Double {
         v == 0 ? 1.0 : min(max(v, mouseSensitivityRange.lowerBound), mouseSensitivityRange.upperBound)
     }
 
-    init() {
+    /// `defaults`: tests pass their own, so they never touch the app's settings.
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         deviceName = defaults.string(forKey: Keys.deviceName) ?? Host.current().localizedName ?? "My Mac"
         let storedPort = defaults.integer(forKey: Keys.port)
         port = storedPort == 0 ? 51236 : UInt16(storedPort)   // distinct from NetCatch (51234) so both can coexist
@@ -122,6 +167,9 @@ final class AppSettings: ObservableObject {
         remoteScreen = defaults.data(forKey: Keys.remoteScreen)
             .flatMap { try? JSONDecoder().decode(ScreenGeometry.self, from: $0) }
             .flatMap { $0.isPlausible ? $0 : nil }   // a bad saved value used to crash Settings
+        placements = (defaults.data(forKey: Keys.placements)
+            .flatMap { try? JSONDecoder().decode([String: PeerPlacement].self, from: $0) } ?? [:])
+            .mapValues { p in var p = p; p.remoteScreen = p.remoteScreen.flatMap { $0.isPlausible ? $0 : nil }; return p }
         controllerArrangement = defaults.data(forKey: Keys.controllerArrangement)
             .flatMap { try? JSONDecoder().decode(ArrangementSnapshot.self, from: $0) }?.sanitized
         controllerArrangementFrom = defaults.string(forKey: Keys.controllerArrangementFrom).map(PeerName.sanitize)

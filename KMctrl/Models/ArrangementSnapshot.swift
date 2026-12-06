@@ -18,8 +18,15 @@ struct ArrangementSnapshot: Codable, Equatable {
         var span: [Double]
     }
 
+    /// Another Mac the same controller drives, and where its screen sits (multi-Mac, optional).
+    struct Other: Codable, Equatable {
+        var name: String
+        var tile: [Double]
+    }
+
     static let maxMonitors = 16
     static let maxLinks = 32
+    static let maxOthers = 16
 
     var monitors: [Monitor]
     /// x, y, width, height of the controlled Mac's screen, in the controller's global points.
@@ -28,11 +35,15 @@ struct ArrangementSnapshot: Codable, Equatable {
     /// It sits on a seam, between two of the controller's monitors (links[0] is the edge it was
     /// dropped on).
     var between: Bool? = nil
+    /// The other Macs this controller drives. Older controllers leave it out.
+    var others: [Other]? = nil
 
-    var tileRect: CGRect? {
-        guard tile.count == 4, tile.allSatisfy(\.isFinite), tile.allSatisfy({ abs($0) <= 1_000_000 }),
-              tile[2] > 0, tile[3] > 0 else { return nil }
-        return CGRect(x: tile[0], y: tile[1], width: tile[2], height: tile[3])
+    var tileRect: CGRect? { Self.rect(tile) }
+
+    static func rect(_ v: [Double]) -> CGRect? {
+        guard v.count == 4, v.allSatisfy(\.isFinite), v.allSatisfy({ abs($0) <= 1_000_000 }),
+              v[2] > 0, v[3] > 0 else { return nil }
+        return CGRect(x: v[0], y: v[1], width: v[2], height: v[3])
     }
 
     /// nil when it can't be a real arrangement; otherwise with names cleaned up and links that
@@ -46,6 +57,11 @@ struct ArrangementSnapshot: Codable, Equatable {
             monitors.indices.contains(l.monitor) && l.span.count == 2 && l.span.allSatisfy(\.isFinite)
                 && l.span[0] <= l.span[1] && l.span.allSatisfy { abs($0) <= 1_000_000 }
         }.prefix(Self.maxLinks))
+        // A bad entry for another Mac only costs that entry, not the whole picture.
+        out.others = others.map { list in
+            Array(list.filter { Self.rect($0.tile) != nil }.prefix(Self.maxOthers)
+                .map { Other(name: PeerName.sanitize($0.name), tile: $0.tile) })
+        }
         return out
     }
 }

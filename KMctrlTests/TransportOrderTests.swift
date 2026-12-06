@@ -126,8 +126,21 @@ final class TransportOrderTests: XCTestCase {
     /// or at all.
     func testTheListenerTakesEveryLANAddress() {
         let found = [(name: "en9", ip: "192.168.1.249"), (name: "en0", ip: "192.168.1.68"),
-                     (name: "en5", ip: "169.254.10.2"), (name: "en0", ip: "192.168.1.68")]
-        XCTAssertEqual(LocalNetwork.lanAddresses(found), ["192.168.1.249", "192.168.1.68"])
+                     (name: "en5", ip: "169.254.10.2"), (name: "en0", ip: "192.168.1.68"),
+                     (name: "bridge0", ip: "169.254.3.4")]
+        // Self-assigned addresses (Macs cabled straight together) last, as the dialler tries them.
+        XCTAssertEqual(LocalNetwork.lanAddresses(found),
+                       ["192.168.1.249", "192.168.1.68", "169.254.10.2", "169.254.3.4"])
+    }
+
+    /// Internet Sharing and virtual machines add networks of their own on this Mac; whatever
+    /// runs there mustn't reach the listener. Neither may a VPN (those never get this far).
+    func testTheListenerSkipsVirtualMachineAndSharingNetworks() {
+        let found = [(name: "bridge100", ip: "192.168.64.1"), (name: "vmnet8", ip: "172.16.1.1"),
+                     (name: "vnic0", ip: "10.211.55.2"), (name: "vboxnet0", ip: "192.168.56.1"),
+                     (name: "ap1", ip: "192.168.2.1"), (name: "en0", ip: "192.168.1.68")]
+        XCTAssertEqual(LocalNetwork.lanAddresses(found), ["192.168.1.68"])
+        XCTAssertEqual(LocalNetwork.lanAddresses([(name: "bridge100", ip: "192.168.64.1")]), [])
     }
 
     /// Home is on Ethernet (.249, listening) and Wi-Fi (.68) at once, and Bonjour gives both.

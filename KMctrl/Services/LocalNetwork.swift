@@ -58,16 +58,24 @@ enum LocalNetwork {
     static func ipv4Address() -> String? { ipv4Candidates().first?.ip }
 
     /// Every LAN IPv4 address, best first. The listener takes each, so a Mac on Ethernet and
-    /// Wi-Fi at once can be reached on either. Never a VPN or tunnel (see `isTunnelOrVirtual`).
+    /// Wi-Fi at once can be reached on either. Never a VPN or tunnel (see `isTunnelOrVirtual`),
+    /// a virtual machine's network or Internet Sharing's (see `isLANInterface`).
     static func ipv4Addresses() -> [String] { lanAddresses(ipv4Candidates()) }
 
-    /// Without repeats, and without self-assigned (169.254/16) addresses, which no other Mac
-    /// on the LAN would use.
+    /// LAN interfaces only, without repeats, and self-assigned (169.254/16) addresses last:
+    /// Macs cabled straight together have only those, and the other Mac dials them last.
     static func lanAddresses(_ candidates: [(name: String, ip: String)]) -> [String] {
-        var out: [String] = []
-        for c in candidates where !c.ip.hasPrefix("169.254.") && !out.contains(c.ip) { out.append(c.ip) }
-        return out
+        var lan: [String] = [], selfAssigned: [String] = []
+        for c in candidates where isLANInterface(c.name) && !lan.contains(c.ip) && !selfAssigned.contains(c.ip) {
+            if c.ip.hasPrefix("169.254.") { selfAssigned.append(c.ip) } else { lan.append(c.ip) }
+        }
+        return lan + selfAssigned
     }
+
+    /// Ethernet and Wi-Fi, built in or on an adapter, are en*; a Thunderbolt cable between
+    /// Macs is bridge0. Internet Sharing and virtual machines add bridge100 and up, vmnet,
+    /// vnic, vboxnet and ap*, which lead to whatever runs there, not to the other Mac.
+    static func isLANInterface(_ name: String) -> Bool { name.hasPrefix("en") || name == "bridge0" }
 }
 
 /// The system's interface ranking (what `scutil --nwi` shows), kept current by a path

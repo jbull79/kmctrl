@@ -55,7 +55,7 @@ struct SettingsView: View {
                     }
                 }
                 if let ip = localIP {
-                    LabeledContent("Address") {
+                    Labeled("Address") {
                         Text(verbatim: "\(ip):\(settings.port)")
                             .font(.system(.body, design: .monospaced)).textSelection(.enabled)
                     }
@@ -125,7 +125,27 @@ struct SettingsView: View {
                 Text("Posts a harmless F15 keystroke every few minutes so this Mac stays marked active in Teams/Slack. Local only; nothing is sent to another Mac. Needs Accessibility — a managed (MDM) Mac may block it.")
             }
         }
-        .formStyle(.grouped)
+        .groupedForm()
+    }
+
+    /// Every Mac's place. Until a Mac has connected under 1.1 there are none by name, so the
+    /// one placed before (saved without a name) is edited as "".
+    private var placements: Binding<[String: PeerPlacement]> {
+        Binding(get: {
+            guard settings.placements.isEmpty else { return settings.placements }
+            return ["": PeerPlacement(edge: settings.controlEdge, displayID: settings.handoffDisplayID,
+                                      identity: settings.handoffDisplayIdentity, offsetMM: settings.handoffOffsetMM,
+                                      remoteScreen: settings.remoteScreen)]
+        }, set: { new in
+            if settings.placements.isEmpty, new.count == 1, let p = new[""] {
+                settings.controlEdge = p.edge
+                settings.handoffDisplayID = p.displayID
+                settings.handoffDisplayIdentity = p.identity
+                settings.handoffOffsetMM = p.offsetMM
+            } else {
+                settings.placements = new.filter { !$0.key.isEmpty }
+            }
+        })
     }
 
     private var control: some View {
@@ -157,13 +177,11 @@ struct SettingsView: View {
 
             Section {
                 Toggle("Use edge mode to drive another Mac", isOn: $settings.useEdgeMode)
-                ScreenArrangementView(edge: $settings.controlEdge, displayID: $settings.handoffDisplayID,
-                                      identity: $settings.handoffDisplayIdentity,
-                                      offsetMM: $settings.handoffOffsetMM, remote: settings.remoteScreen)
+                ScreenArrangementView(placements: placements)
             } header: {
                 Text("Edge hand-off arrangement")
             } footer: {
-                Text("Drag the other Mac next to the monitor it physically sits beside — or onto the seam between two monitors it sits between — then slide it along that edge to where it really is. The other Mac is drawn to physical size. Every monitor edge next to it hands off, and the pointer crosses at the matching place. Edge mode needs Accessibility + Input Monitoring (below); window mode (click-to-capture) needs neither.")
+                Text("Drag each Mac next to the monitor it physically sits beside — or onto the seam between two monitors it sits between — then slide it along that edge to where it really is. Macs are drawn to physical size; click one to see its edges. Every monitor edge next to it hands off, and the pointer crosses at the matching place. Put two Macs side by side and the pointer goes straight from one to the other; one can't cover another. A Mac you control for the first time gets a free spot. Edge mode needs Accessibility + Input Monitoring (below); window mode (click-to-capture) needs neither.")
             }
 
             Section {
@@ -233,7 +251,7 @@ struct SettingsView: View {
                 Text("Uses the edge from the arrangement above. Rest the pointer on that edge for a moment to take control; on the other Mac, push past the opposite edge to come back (never while a button is held). Needs no Accessibility or Input Monitoring on this Mac. Takes effect on the next connection. If macOS won't give KMctrl focus, the switch is skipped and noted in Diagnostics.")
             }
         }
-        .formStyle(.grouped)
+        .groupedForm()
         .onAppear { manager.readiness.refresh() }
     }
 

@@ -21,7 +21,9 @@ struct ControllerArrangementView: View {
         let ways = arrangement.links.compactMap { l in
             names.indices.contains(l.monitor) ? "\(names[l.monitor]) \(l.edge.label.lowercased()) edge" : nil
         }
+        let others = (arrangement.others ?? []).map(\.name)
         return "This Mac sits next to: " + (ways.isEmpty ? "no edge" : ways.joined(separator: ", "))
+            + (others.isEmpty ? "" : ". Also controlled: " + others.joined(separator: ", "))
     }
 
     private func canvas(in size: CGSize) -> ArrangementCanvas {
@@ -34,7 +36,12 @@ struct ControllerArrangementView: View {
             return .init(monitor: l.monitor, edge: l.edge, span: l.span[0]...l.span[1])
         }
         // The first link is the edge it was dropped on: on a seam, the monitors beyond go that way.
+        // The other Macs it drives too (1.1+), so the picture shows what's beside this one.
+        let others = (arrangement.others ?? []).compactMap { o in
+            ArrangementSnapshot.rect(o.tile).map { ArrangementCanvas.Other(id: o.name, rect: $0, label: o.name) }
+        }
         return ArrangementCanvas(size: size, world: nil, monitors: monitors, tile: arrangement.tileRect, links: links,
-                                 insertedToward: arrangement.between == true ? arrangement.links.first?.edge : nil)
+                                 insertedToward: arrangement.between == true ? arrangement.links.first?.edge : nil,
+                                 others: others)
     }
 }

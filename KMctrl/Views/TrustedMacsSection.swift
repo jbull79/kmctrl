@@ -9,7 +9,7 @@ struct TrustedMacsSection: View {
 
     var body: some View {
         Section {
-            LabeledContent("This Mac's fingerprint") {
+            Labeled("This Mac's fingerprint") {
                 Text(ownFingerprint).font(.body.monospaced()).textSelection(.enabled)
             }
             if trust.known.isEmpty && trust.hosts.pins.isEmpty {

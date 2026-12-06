@@ -25,7 +25,15 @@ final class ReceiverServer: ObservableObject {
 
     func start(serviceName: String, port: UInt16) {
         stop()
-        guard startPOSIX(serviceName: serviceName, port: port) else {
+        let addresses = LocalNetwork.ipv4Addresses()
+        guard !addresses.isEmpty else {
+            // Never fall back to every address: that would include VPN tunnels. The network
+            // monitor starts the listener again once a LAN address appears.
+            lastError = nil
+            DebugLog.log("listener: no LAN address — not listening until there is one", .warn)
+            return
+        }
+        guard startPOSIX(serviceName: serviceName, port: port, addresses: addresses) else {
             DebugLog.log("listener: couldn't listen on port \(port)", .error)
             lastError = "Couldn’t listen on port \(port). Another app may be using it; pick another port in Settings."
             return
@@ -41,21 +49,20 @@ final class ReceiverServer: ObservableObject {
 
     // MARK: - POSIX listener
 
-    /// Listens on every LAN address (Ethernet and Wi-Fi when both are up), never on a VPN or
-    /// tunnel. A Mac on both has been seen unreachable on one, and the other Mac then needs
-    /// the second. With no LAN address it listens on all addresses.
-    private func startPOSIX(serviceName: String, port: UInt16) -> Bool {
-        let addresses = LocalNetwork.ipv4Addresses()
+    /// Listens on every LAN address (Ethernet and Wi-Fi when both are up), never on a VPN,
+    /// tunnel or virtual machine network. A Mac on both has been seen unreachable on one, and
+    /// the other Mac then needs the second.
+    private func startPOSIX(serviceName: String, port: UInt16, addresses: [String]) -> Bool {
         var actualPort = port
         var bound: [String] = []
-        for ip in addresses.isEmpty ? [nil] : addresses.map(Optional.some) {
+        for ip in addresses {
             // The first socket may have taken a port chosen by the system (port 0); the rest
             // follow it so the advertised port reaches all of them.
             guard let (fd, p) = Self.listen(on: ip, port: actualPort) else { continue }
             actualPort = p
             listenFDs.append(fd)
-            bound.append(ip ?? "any address")
-            startAccepting(fd, on: ip ?? "any address")
+            bound.append(ip)
+            startAccepting(fd, on: ip)
         }
         guard !listenFDs.isEmpty else { return false }
         isRunning = true
@@ -64,8 +71,8 @@ final class ReceiverServer: ObservableObject {
 
         // Advertise over Bonjour (NetService just publishes the record; it doesn't own the socket).
         let service = NetService(domain: "", type: "\(serviceType).", name: serviceName, port: Int32(actualPort))
-        // Bonjour hands out every address; name the best one so the other Mac dials it first.
-        if let first = addresses.first, bound.contains(first) {
+        // Bonjour hands out every address; name the best one listening so the other Mac dials it first.
+        if let first = bound.first {
             service.setTXTRecord(NetService.data(fromTXTRecord: [BonjourResolver.listenAddressKey: Data(first.utf8)]))
         }
         service.publish()
@@ -73,8 +80,8 @@ final class ReceiverServer: ObservableObject {
         return true
     }
 
-    /// A listening socket on `ip` (nil = every address) and the port it got.
-    private static func listen(on ip: String?, port: UInt16) -> (Int32, UInt16)? {
+    /// A listening socket on `ip` and the port it got.
+    private static func listen(on ip: String, port: UInt16) -> (Int32, UInt16)? {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { return nil }
         var yes: Int32 = 1
@@ -83,19 +90,15 @@ final class ReceiverServer: ObservableObject {
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         addr.sin_family = sa_family_t(AF_INET)
         addr.sin_port = port.bigEndian
-        if let ip {
-            guard inet_pton(AF_INET, ip, &addr.sin_addr) == 1 else { Darwin.close(fd); return nil }
-            DebugLog.log("listener: binding to LAN address \(ip)")
-        } else {
-            addr.sin_addr.s_addr = INADDR_ANY
-        }
+        guard inet_pton(AF_INET, ip, &addr.sin_addr) == 1 else { Darwin.close(fd); return nil }
+        DebugLog.log("listener: binding to LAN address \(ip)")
         let bindOK = withUnsafePointer(to: &addr) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                 Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
             }
         }
         guard bindOK == 0, Darwin.listen(fd, 16) == 0 else {
-            DebugLog.log("listener: POSIX bind/listen on \(ip ?? "any address") errno=\(errno)", .warn)
+            DebugLog.log("listener: POSIX bind/listen on \(ip) errno=\(errno)", .warn)
             Darwin.close(fd); return nil
         }
         // Read back the actual port (covers port 0 = any).

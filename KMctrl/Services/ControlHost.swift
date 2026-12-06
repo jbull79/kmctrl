@@ -53,7 +53,8 @@ final class ControlHost: ObservableObject {
     private var activity: NSObjectProtocol?
     private let health = HealthMonitor()
     /// Mirror of "capturing" for the edge watcher's own queue: it doesn't need to poll then.
-    private let capturingFlag = LockedFlag()
+    /// Shared by every Mac this one drives (see `ControlHub`), so no edge switches while any is.
+    private let capturingFlag: LockedFlag
     nonisolated static let clipboardReturnWindowMs = 5_000.0
 
     /// Hand our clipboard to the controlled Mac over the control link (outbound only — no
@@ -143,7 +144,29 @@ final class ControlHost: ObservableObject {
     /// Brief on-screen "press ⌃⌥⌘ to release" hint shown when capture begins.
     private let hint = CaptureHintController()
 
-    init() {
+    // MARK: Several Macs (set by ControlHub)
+
+    /// The other controlled Macs' screens, for the ways straight across to them.
+    var neighbours: () -> [HandoffNeighbour] = { [] }
+    /// Pushed through a side that touches another controlled Mac: go on to it, entering there.
+    var onHop: ((_ to: String, _ entry: CGPoint) -> Void)?
+    /// Whether that Mac can take over now. If not, the push hands control back here as usual.
+    var canHop: (String) -> Bool = { _ in false }
+    /// About to capture: any other Mac being driven lets go first.
+    var willCapture: (() -> Void)?
+    /// The hand-off was laid out again: this Mac's screen may have moved.
+    var onLayout: (() -> Void)?
+    /// This Mac's screen among our monitors, while there is a session and our displays are awake.
+    var currentTile: CGRect? {
+        guard state != .idle, let h = handoff, !h.displaysAsleep else { return nil }
+        return h.tile
+    }
+    var currentRemoteScreen: ScreenGeometry? { remoteScreen }
+    /// A hop into this Mac is waiting for the capture panel to take focus.
+    private var hopPending = false
+
+    init(capturing: LockedFlag = LockedFlag()) {
+        capturingFlag = capturing
         NotificationCenter.default.addObserver(
             forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.handleResignActive() }
@@ -436,9 +459,13 @@ final class ControlHost: ObservableObject {
         }
         let id = found ?? CGMainDisplayID()
         let layout = HandoffLayout(monitors: monitors, remote: remote, anchorID: id,
-                                   edge: controlEdge, offsetMM: handoffOffsetMM)
+                                   edge: controlEdge, offsetMM: handoffOffsetMM, neighbours: neighbours())
         handoff = layout
         remoteScreen = remote
+        for h in layout.hops {
+            DebugLog.log(String(format: "control host: straight on to %@ through the %@ side, %.0f–%.0f pt",
+                                h.neighbour, h.side.rawValue, h.span.lowerBound, h.span.upperBound))
+        }
         let names = Dictionary(layout.monitors.map { ($0.id, $0.name.isEmpty ? "display \($0.id)" : $0.name) },
                                uniquingKeysWith: { a, _ in a })
         for p in layout.portals {
@@ -448,6 +475,7 @@ final class ControlHost: ObservableObject {
         }
         if layout.isBetweenMonitors { DebugLog.log("control host: the other screen sits between two monitors — crossing that seam switches") }
         let armReturn = edgeModeEnabled || returnAtEdge
+        onLayout?()
         return ControlSetup(hostEdge: controlEdge, autoReturn: armReturn,
                             returnArea: armReturn ? remote : nil,
                             returnZones: armReturn ? layout.returnZones : nil,
@@ -490,6 +518,12 @@ final class ControlHost: ObservableObject {
         } else if pointerEdgeSwitch {
             startEdgeWatcher()
         }
+    }
+
+    /// Another controlled Mac's screen moved, came or went: the ways straight across change.
+    func neighboursChanged() {
+        guard state == .connected || state == .capturing else { return }
+        relayOut(because: "the other Macs' screens changed")
     }
 
     private func restartEdgeMode() {
@@ -547,6 +581,15 @@ final class ControlHost: ObservableObject {
                         // One that arrives after capture ended is late, not a new hand-back:
                         // it mustn't set the next landing.
                         guard let self, self.state == .capturing else { return }
+                        // Pushed through the side that touches another controlled Mac: straight on.
+                        if let g = self.handoff, let h = g.returnHop(zone: zone), self.canHop(g.hops[h].neighbour),
+                           let entry = g.hopEntry(h, leaving: at ?? CGPoint(x: g.remote.rect.midX, y: g.remote.rect.midY)) {
+                            let to = g.hops[h].neighbour
+                            DebugLog.log("control host: \(self.peerName ?? "the other Mac") handed straight on to \(to)")
+                            self.leaveForHop()
+                            self.onHop?(to, entry)
+                            return
+                        }
                         DebugLog.log("control host: peer signalled return of control")
                         // Land our pointer where theirs crossed back, on the monitor that way leads to.
                         if let at, let g = self.handoff, let i = g.returnPortal(zone: zone) {
@@ -568,7 +611,7 @@ final class ControlHost: ObservableObject {
     private func startEdgeMode() {
         let buf = moveBuffer; let box = linkBox; let q = flushQueue
         let edge = EdgeCapture(
-            portals: handoff?.portals ?? [],
+            portals: handoff?.portals ?? [], busy: capturingFlag,
             forwardMove: { dx, dy, flags in buf.add(dx: dx, dy: dy, flags: flags) },
             forwardDiscrete: { ce in
                 q.async {
@@ -614,6 +657,38 @@ final class ControlHost: ObservableObject {
         guard state == .capturing else { return }
         leaveCapture(warpInsideEdge: edgeModeEnabled || capturedViaEdge)
         if edgeModeStale { restartEdgeMode() }   // arrangement changed while we were away
+    }
+
+    /// Going straight on to another controlled Mac: let go of this one without giving the pointer
+    /// or focus back here, since the next capture takes them at once.
+    private func leaveForHop() {
+        guard state == .capturing else { return }
+        // Still moved off this Mac's edge: left there, it would switch straight back here.
+        leaveCapture(warpInsideEdge: true, hop: true)
+        if edgeModeStale { restartEdgeMode() }
+    }
+
+    /// Another controlled Mac handed straight on to this one: capture now, its pointer entering at
+    /// `entry` (its points). The hub holds the shared capturing flag meanwhile, so no edge
+    /// watcher switches in the gap.
+    func hopIn(entry: CGPoint) {
+        guard state == .connected else { capturingFlag.value = false; return }
+        if edgeModeEnabled, let edge {
+            enteredPortal = nil
+            sendOnQueue(ControlEvent(kind: .enterAt, dx: entry.x, dy: entry.y))
+            edge.capture()
+            enterCapture()
+        } else {
+            hopPending = true
+            edgeHandoff(entry: entry, portal: nil, display: CGMainDisplayID())
+        }
+    }
+
+    /// A hop that couldn't take focus: let the edge watchers run again.
+    private func hopFailed() {
+        guard hopPending else { return }
+        hopPending = false
+        if state != .capturing { capturingFlag.value = false }
     }
 
     /// Ask the controlled Mac to wake its display. Sent automatically when capture begins and
@@ -701,8 +776,8 @@ final class ControlHost: ObservableObject {
     /// without KMctrl becoming the active app (which macOS may refuse to a background app);
     /// app activation is the fallback. Logs which path worked, and skips the switch — leaving
     /// the pointer alone — if neither did.
-    private func edgeHandoff(entry: CGPoint?, portal: Int, display: UInt32) {
-        guard state == .connected, edgePanel == nil else { return }
+    private func edgeHandoff(entry: CGPoint?, portal: Int?, display: UInt32) {
+        guard state == .connected, edgePanel == nil else { hopFailed(); return }
         pendingEntry = entry
         enteredPortal = portal
         let panel = EdgeCapturePanel.make(on: screenUnderPointer(fallback: display))
@@ -723,12 +798,14 @@ final class ControlHost: ObservableObject {
                 let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? "?"
                 DebugLog.log("control host: edge switch skipped — macOS did not give KMctrl focus (front: \(front))", .warn)
                 self.tearDownEdgePanel(restoreFocus: false)
+                self.hopFailed()
             }
         }
     }
 
     private func beginEdgeCapture(_ panel: EdgeCapturePanel, via path: String) {
-        guard state == .connected else { tearDownEdgePanel(restoreFocus: true); return }
+        guard state == .connected else { tearDownEdgePanel(restoreFocus: true); hopFailed(); return }
+        hopPending = false
         DebugLog.log("control host: edge switch — focus via \(path) (app active: \(NSApp.isActive)) — \(edgeDiagnostics())")
         capturedViaEdge = true
         // If the panel loses focus to another app (e.g. ⌘-Tab), keys would go elsewhere: release.
@@ -803,6 +880,7 @@ final class ControlHost: ObservableObject {
 
     private func enterCapture() {
         guard state == .connected else { return }
+        willCapture?()                              // another Mac being driven lets go first
         capturingFlag.value = true
         captureAnchor = CGEvent(source: nil)?.location
         CGDisplayHideCursor(CGMainDisplayID())
@@ -815,7 +893,7 @@ final class ControlHost: ObservableObject {
         DebugLog.log("control host: capture begin")
     }
 
-    private func leaveCapture(warpInsideEdge: Bool) {
+    private func leaveCapture(warpInsideEdge: Bool, hop: Bool = false) {
         capturingFlag.value = false
         state = .connected                          // set first — prevents reentrancy
         lastCaptureEnd = Date()
@@ -847,7 +925,7 @@ final class ControlHost: ObservableObject {
         edge?.release()                              // edge tap: stop swallowing local input
         releaseSentAt = ControlHost.nowMs()          // the clipboard hand-back may follow
         sendOnQueue(ControlEvent(kind: .releaseAll))   // flushes pending move + releaseAll
-        if capturedViaEdge { tearDownEdgePanel(restoreFocus: true) }
+        if capturedViaEdge { tearDownEdgePanel(restoreFocus: !hop) }
         DebugLog.log("control host: capture end")
     }
 

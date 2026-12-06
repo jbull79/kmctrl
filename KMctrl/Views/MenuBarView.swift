@@ -7,9 +7,8 @@ struct MenuBarView: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var manager: ControlManager
     @EnvironmentObject private var discovery: DiscoveryService
-    @EnvironmentObject private var host: ControlHost
+    @EnvironmentObject private var hub: ControlHub
     @EnvironmentObject private var updates: UpdateChecker
-    @Environment(\.openWindow) private var openWindow
     // Live cross-window mirror of the accept-control switch (see ContentView).
     @AppStorage(AppSettings.Keys.control) private var acceptControl = false
     @AppStorage(AppSettings.Keys.keepAwake) private var keepAwake = false
@@ -34,8 +33,8 @@ struct MenuBarView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
 
-            if host.state == .connected || host.state == .capturing {
-                Button("Wake \(host.peerName ?? "remote") screen") { host.wakeRemoteDisplay() }
+            ForEach(hub.active.filter { $0.state != .connecting }) { host in
+                Button("Wake \(hub.name(of: host))'s screen") { host.wakeRemoteDisplay() }
             }
 
             Divider()
@@ -67,22 +66,53 @@ struct MenuBarView: View {
             if let a = updates.available {
                 Button("Update to \(a.version)…") { NSWorkspace.shared.open(a.url) }
             }
-            Button("Open KMctrl") {
-                // Bring back the one main window; opening another each time piled them up.
-                if let w = model.mainWindow { w.makeKeyAndOrderFront(nil) } else { openWindow(id: "main") }
-                NSApp.activate(ignoringOtherApps: true)
-            }
+            OpenMainWindowButton(model: model)
             if #available(macOS 14, *) {
                 SettingsLink { Text("Settings…") }
             } else {
                 Button("Settings…") {
                     NSApp.activate(ignoringOtherApps: true)
-                    NSApp.sendAction(Selector(("showPreferencesWindow:")), to: nil, from: nil)
+                    // The Settings scene's action was renamed in 13.
+                    if #available(macOS 13, *) {
+                        NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+                    } else {
+                        NSApp.sendAction(Selector(("showPreferencesWindow:")), to: nil, from: nil)
+                    }
                 }
             }
             Button("Quit KMctrl") { NSApplication.shared.terminate(nil) }
         }
         .padding(Theme.s3)
         .frame(width: 240)
+    }
+}
+
+/// Brings back the one main window; opening another each time piled them up.
+private struct OpenMainWindowButton: View {
+    let model: AppModel
+    var body: some View {
+        if #available(macOS 13, *) {
+            WithOpenWindow(model: model)
+        } else {
+            // macOS 12 has no openWindow: AppKit's New Window makes one from the WindowGroup.
+            Button("Open KMctrl") {
+                if let w = model.mainWindow { w.makeKeyAndOrderFront(nil) } else {
+                    NSApp.sendAction(#selector(NSResponder.newWindowForTab(_:)), to: nil, from: nil)
+                }
+                NSApp.activate(ignoringOtherApps: true)
+            }
+        }
+    }
+
+    @available(macOS 13, *)
+    private struct WithOpenWindow: View {
+        let model: AppModel
+        @Environment(\.openWindow) private var openWindow
+        var body: some View {
+            Button("Open KMctrl") {
+                if let w = model.mainWindow { w.makeKeyAndOrderFront(nil) } else { openWindow(id: "main") }
+                NSApp.activate(ignoringOtherApps: true)
+            }
+        }
     }
 }
