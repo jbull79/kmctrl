@@ -140,6 +140,10 @@ final class ControlHost: ObservableObject {
     private let inputLag = InputLagMeter()   // main-thread delivery lag of captured input
     private let flushQueue = DispatchQueue(label: "netcatch.control.flush", qos: .userInteractive)
     private var flushTimer: DispatchSourceTimer?
+    /// Is the other Mac still answering? Pings it while idle too, and gives the link up when
+    /// nothing comes back, even though the socket looks open.
+    private var watchdog = LinkWatchdog(now: 0)
+    private var watchdogTimer: DispatchSourceTimer?
 
     /// Brief on-screen "press ⌃⌥⌘ to release" hint shown when capture begins.
     private let hint = CaptureHintController()
@@ -343,6 +347,7 @@ final class ControlHost: ObservableObject {
                 case .off: break
                 }
                 self.startReturnReader(link: link)
+                self.startWatchdog(on: link)
                 self.screens.start { [weak self] in self?.screensChanged(remote: nil) }
                 DebugLog.log("control host: connected to \(peer.name) (protocol v\(ack.version))")
             } catch {
@@ -367,6 +372,7 @@ final class ControlHost: ObservableObject {
         endCapture()
         edge?.stop(); edge = nil; edgeModeStale = false
         stopEdgeWatcher()
+        watchdogTimer?.cancel(); watchdogTimer = nil
         screens.stop()
         if edgePanel != nil { tearDownEdgePanel(restoreFocus: false) }
         handoff = nil; remoteScreen = nil; pendingEntry = nil; returnLanding = nil; enteredPortal = nil
@@ -549,9 +555,12 @@ final class ControlHost: ObservableObject {
                     if case LinkError.lost = error { lost = true }
                     break
                 }
+                let heardAt = ControlHost.nowMs() / 1000
+                await MainActor.run { if self?.link === link { self?.watchdog.heard(at: heardAt) } }
                 if let sent = r.pong {
                     let rtt = ControlHost.nowMs() - sent                 // same host clock → no sync needed
-                    await MainActor.run { self?.recordLatency(rtt) }
+                    // Idle pings only prove the link: one latency line per heartbeat is noise.
+                    await MainActor.run { if self?.state == .capturing { self?.recordLatency(rtt) } }
                 } else if let screen = r.screen {
                     guard screen.isPlausible else {
                         DebugLog.log("control host: ignoring an impossible screen size from the peer", .warn); continue
@@ -603,6 +612,38 @@ final class ControlHost: ObservableObject {
             // mouse move to discover the dead socket.
             let wasLost = lost
             await MainActor.run { self?.linkEnded(link, lost: wasLost) }
+        }
+    }
+
+    /// Once a second: give the link up if the other Mac stopped answering, and ping it while
+    /// idle so a dead link shows before the pointer is pushed into it. Every controlled
+    /// version answers pings at any time, without counting them as activity.
+    private func startWatchdog(on link: PeerLink) {
+        watchdogTimer?.cancel()
+        watchdog = LinkWatchdog(now: Self.nowMs() / 1000)
+        let t = DispatchSource.makeTimerSource(queue: .main)
+        t.schedule(deadline: .now() + 1, repeating: 1, leeway: .milliseconds(100))
+        t.setEventHandler { [weak self, weak link] in
+            Task { @MainActor in
+                guard let self, let link else { return }
+                self.watchdogTick(link)
+            }
+        }
+        t.resume()
+        watchdogTimer = t
+    }
+
+    private func watchdogTick(_ link: PeerLink) {
+        guard self.link === link, state == .connected || state == .capturing else { return }
+        let now = Self.nowMs() / 1000
+        if let silent = watchdog.check(at: now, capturing: state == .capturing) {
+            DebugLog.log(String(format: "control host: nothing back from %@ for %.1f s though the connection looks open — treating it as lost",
+                                peerName ?? "the other Mac", silent), .warn)
+            linkEnded(link, lost: true)
+            return
+        }
+        if state == .connected, watchdog.heartbeatDue(at: now) {
+            sendOnQueue(ControlEvent(kind: .ping, dx: Self.nowMs()))
         }
     }
 
@@ -887,6 +928,7 @@ final class ControlHost: ObservableObject {
         CGAssociateMouseAndMouseCursorPosition(0)   // decouple hardware mouse from cursor
         if !edgeModeEnabled { pinWindowsToAllSpaces(true) }
         state = .capturing
+        watchdog.captureBegan(at: Self.nowMs() / 1000)
         startFlushTimer()
         hint.flash()                                // remind how to release
         wakeRemoteDisplay()                         // in case the remote display is asleep

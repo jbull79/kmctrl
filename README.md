@@ -10,7 +10,7 @@ other machine without admin rights.
 
 ## Download
 
-**[⬇ KMctrl 1.1 — download the app](https://github.com/jbull79/kmctrl/releases/download/v1.1/KMctrl-1.1.zip)** · [all releases](https://github.com/jbull79/kmctrl/releases)
+**[⬇ KMctrl 1.1.1 — download the app](https://github.com/jbull79/kmctrl/releases/download/v1.1.1/KMctrl-1.1.1.zip)** · [all releases](https://github.com/jbull79/kmctrl/releases)
 
 Unsigned, ad-hoc, **macOS 12 Monterey or later, Apple Silicon and Intel** (one universal app).
 macOS quarantines downloaded unsigned apps — clear it (no admin needed on your own files):
@@ -107,7 +107,7 @@ across rebuilds (no Apple Developer account needed).
 
 ## Status
 
-1.1. The networking/crypto core started out vendored from NetCatch; KMctrl's logic (protocol,
+1.1.1. The networking/crypto core started out vendored from NetCatch; KMctrl's logic (protocol,
 hand-off geometry, key/media-key mapping, clipboard, transport, logs) is covered by
 `KMctrlTests`. Design notes live in `docs/superpowers/specs`.
 

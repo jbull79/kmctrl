@@ -18,4 +18,28 @@ final class ReceiveStatsTests: XCTestCase {
         XCTAssertNil(s.record(isMove: true, at: 0))
         XCTAssertNotNil(s.record(isMove: true, at: 1.5))
     }
+
+    func testIdleHeartbeatsLogNothing() {
+        // The controller pings every few seconds while idle, to notice a dead link.
+        var s = ReceiveStats()
+        for t in stride(from: 0.0, through: 60, by: 5) {
+            XCTAssertNil(s.record(isMove: false, isControl: true, at: t), "t=\(t)")
+        }
+    }
+
+    func testPingsWhileDrivingStillLog() {
+        // No input but pings flowing: the link is fine and the controller sends nothing else.
+        var s = ReceiveStats()
+        var lines: [String] = []
+        for i in 0...6 {
+            if let l = s.record(isMove: false, isControl: true, at: Double(i) * 0.2) { lines.append(l) }
+        }
+        XCTAssertEqual(lines, ["control: 0 moves/s received, 6 events, max gap 200 ms"])
+    }
+
+    func testInputAfterAnIdleStretchStillLogs() {
+        var s = ReceiveStats()
+        XCTAssertNil(s.record(isMove: false, isControl: true, at: 0))
+        XCTAssertNotNil(s.record(isMove: false, at: 30))      // the crossing after 30 s idle
+    }
 }

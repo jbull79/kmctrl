@@ -219,7 +219,9 @@ final class ControlManager: ObservableObject {
                 while true {
                     // Auto-detects JSON/binary codec. Out-of-range values are dropped, not injected.
                     guard let event = try await link.receiveControlEvent().sanitizedForInjection() else { continue }
-                    if let line = stats.record(isMove: event.kind == .mouseMove, at: ControlHost.nowMs() / 1000) {
+                    if let line = stats.record(isMove: event.kind == .mouseMove,
+                                               isControl: event.kind == .ping || event.kind == .hostStats,
+                                               at: ControlHost.nowMs() / 1000) {
                         DebugLog.log(line)
                     }
                     if event.kind == .ping {
