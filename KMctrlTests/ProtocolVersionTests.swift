@@ -13,6 +13,17 @@ final class ProtocolVersionTests: XCTestCase {
         let back = try JSONDecoder().decode(ControlAck.self, from: JSONEncoder().encode(ack))
         XCTAssertEqual(back.version, 7)   // v7 (1.0): JSON-only control frames
     }
+
+    /// 1.1.2 says what its end runs over. Older versions don't, and a later one may say something
+    /// new: neither can be allowed to refuse the session.
+    func testWhatAnEndRunsOverIsOptionalAndOpenEnded() throws {
+        func ack(_ json: String) throws -> ControlAck { try JSONDecoder().decode(ControlAck.self, from: Data(json.utf8)) }
+        XCTAssertNil(try ack(#"{"accepted":true,"version":7}"#).medium)
+        XCTAssertEqual(try ack(#"{"accepted":true,"version":7,"medium":"wifi"}"#).medium.flatMap(LinkMedium.init(rawValue:)), .wifi)
+        XCTAssertNil(try ack(#"{"accepted":true,"version":7,"medium":"pigeon"}"#).medium.flatMap(LinkMedium.init(rawValue:)))
+        let setup = try JSONDecoder().decode(ControlSetup.self, from: Data(#"{"hostEdge":"top","autoReturn":true}"#.utf8))
+        XCTAssertNil(setup.medium)
+    }
 }
 
 /// 1.0 drops per-feature fallbacks for old releases: both Macs need protocol v7 (1.0) or

@@ -4,6 +4,8 @@ import Foundation
 struct PeerAddresses: Equatable {
     var hosts: [String]
     var port: UInt16
+    /// Which of them are Ethernet and which Wi-Fi, as far as the other Mac says.
+    var media: [String: LinkMedium] = [:]
 }
 
 /// Looks up a Bonjour service's addresses from its mDNS records alone. The old lookup opened a
@@ -13,8 +15,12 @@ struct PeerAddresses: Equatable {
 /// NetService runs on the main run loop; `resolve` starts it there and every callback comes
 /// back there, which is what makes the unchecked Sendable safe.
 final class BonjourResolver: NSObject, NetServiceDelegate, @unchecked Sendable {
-    /// TXT key: the one address the advertising Mac listens on.
+    /// TXT key: the address to try first. All that versions before 1.1.2 announce or read.
     static let listenAddressKey = "ip"
+    /// TXT keys: the listening addresses on Ethernet and on Wi-Fi, separated by commas.
+    static let ethernetKey = "eth", wifiKey = "wifi"
+    /// The most addresses announced, or believed, under one key.
+    static let maxAnnounced = 8
     /// After the first IPv4 address, how long to wait for the rest: a Mac on Ethernet and
     /// Wi-Fi has one address on each, and only one of them is listening.
     static let settle: TimeInterval = 0.3
@@ -67,27 +73,71 @@ final class BonjourResolver: NSObject, NetServiceDelegate, @unchecked Sendable {
         guard let c = continuation else { return }
         continuation = nil
         timer?.cancel(); timer = nil
-        let listening = service.txtRecordData()
-            .flatMap { NetService.dictionary(fromTXTRecord: $0)[Self.listenAddressKey] }
-            .map { String(decoding: $0, as: UTF8.self) }
-        let hosts = Self.listeningFirst(Self.ipv4Hosts(service.addresses ?? []), listening: listening)
+        let record = service.txtRecordData().map(NetService.dictionary(fromTXTRecord:)) ?? [:]
+        let found = Self.ipv4Hosts(service.addresses ?? [])
         let port = service.port
         service.delegate = nil
         service.stop()
         service.remove(from: .main, forMode: .common)
-        c.resume(returning: hosts.isEmpty || !(1...65535).contains(port) ? nil : PeerAddresses(hosts: hosts, port: UInt16(port)))
+        c.resume(returning: found.isEmpty || !(1...65535).contains(port) ? nil
+                 : Self.addresses(found: found, record: record, port: UInt16(port)))
     }
 
-    /// The address the other Mac says it listens on goes first, if it is one of its addresses.
-    static func listeningFirst(_ hosts: [String], listening: String?) -> [String] {
-        guard let listening, let i = hosts.firstIndex(of: listening) else { return hosts }
-        var out = hosts
-        out.insert(out.remove(at: i), at: 0)
+    /// What a listener on `addresses` (best first) announces.
+    static func record(for addresses: [LANAddress]) -> [String: Data] {
+        func list(_ medium: LinkMedium) -> Data? {
+            let ips = addresses.filter { $0.medium == medium }.prefix(maxAnnounced).map(\.ip)
+            return ips.isEmpty ? nil : Data(ips.joined(separator: ",").utf8)
+        }
+        var out: [String: Data] = [:]
+        out[listenAddressKey] = addresses.first.map { Data($0.ip.utf8) }
+        out[ethernetKey] = list(.ethernet)
+        out[wifiKey] = list(.wifi)
         return out
     }
 
+    /// The addresses Bonjour found plus the announced ones it hadn't listed yet.
+    static func addresses(found: [String], record: [String: Data], port: UInt16) -> PeerAddresses {
+        func list(_ key: String) -> [String] {
+            let text = record[key].map { String(decoding: $0, as: UTF8.self) } ?? ""
+            return text.split(separator: ",").prefix(maxAnnounced).map(String.init)
+        }
+        var out = PeerAddresses(hosts: found, port: port)
+        for (key, medium) in [(wifiKey, LinkMedium.wifi), (ethernetKey, .ethernet)] {
+            for ip in list(key).reversed() {
+                out.hosts = listeningFirst(out.hosts, listening: ip)
+                if out.hosts.contains(ip) { out.media[ip] = medium }
+            }
+        }
+        out.hosts = listeningFirst(out.hosts, listening: list(listenAddressKey).first)
+        return out
+    }
+
+    /// The address the other Mac says it listens on goes first: its Ethernet one when it has
+    /// both. Bonjour hands addresses over one network at a time, so the lookup can end with only
+    /// the Wi-Fi one; the address named in the record is then added. The record isn't
+    /// authenticated, so only an address on the same network as one that was found counts.
+    static func listeningFirst(_ hosts: [String], listening: String?) -> [String] {
+        guard let listening else { return hosts }
+        if let i = hosts.firstIndex(of: listening) {
+            var out = hosts
+            out.insert(out.remove(at: i), at: 0)
+            return out
+        }
+        guard let network = network(of: listening), hosts.contains(where: { Self.network(of: $0) == network }) else { return hosts }
+        return [listening] + hosts
+    }
+
+    /// The first three bytes of an IPv4 address (its /24), or nil if it isn't one.
+    private static func network(of ip: String) -> [UInt8]? {
+        var a = in_addr()
+        guard inet_pton(AF_INET, ip, &a) == 1 else { return nil }
+        return withUnsafeBytes(of: &a) { Array($0.prefix(3)) }
+    }
+
     /// IPv4 addresses from NetService's sockaddr list, in order and without repeats, with
-    /// self-assigned (169.254/16) ones last. The listener takes IPv4 only, on its LAN addresses.
+    /// self-assigned (169.254/16) ones last and loopback left out: that would be this Mac. The
+    /// listener takes IPv4 only, on its LAN addresses.
     static func ipv4Hosts(_ addresses: [Data]) -> [String] {
         var lan: [String] = [], selfAssigned: [String] = []
         for data in addresses where data.count >= MemoryLayout<sockaddr_in>.size {
@@ -97,7 +147,7 @@ final class BonjourResolver: NSObject, NetServiceDelegate, @unchecked Sendable {
             var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
             guard inet_ntop(AF_INET, &sa.sin_addr, &buf, socklen_t(buf.count)) != nil else { continue }
             let ip = String(cString: buf)
-            if lan.contains(ip) || selfAssigned.contains(ip) { continue }
+            if ip.hasPrefix("127.") || lan.contains(ip) || selfAssigned.contains(ip) { continue }
             if ip.hasPrefix("169.254.") { selfAssigned.append(ip) } else { lan.append(ip) }
         }
         return lan + selfAssigned

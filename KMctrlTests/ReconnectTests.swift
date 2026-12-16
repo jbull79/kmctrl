@@ -81,6 +81,13 @@ private final class FakeMac {
     /// Dials that fail outright before the other Mac answers (the network is still down).
     var failingDials = 0
     var refusal: String?
+    /// What its end runs over, and whether taking a new session closes the one before (as the
+    /// app does the moment the same controller comes back).
+    var medium: String?
+    var closesOldSession = false
+    /// Answers the handshake, then never says yes or no.
+    var silent = false
+    var setups: [ControlSetup] = []
 
     var dial: @MainActor (Peer, String) async throws -> PeerLink {
         { [unowned self] _, localName in
@@ -91,13 +98,20 @@ private final class FakeMac {
             let remote = PeerLink(stream: far)
             let refusal = self.refusal
             let identity = self.identity
+            let medium = self.medium, silent = self.silent
+            let replaced = self.closesOldSession ? self.streams.dropLast().last : nil
             Task.detached {
                 try await remote.handshake(localName: "Home", identity: identity)
                 let hello = try await remote.receiveSecureObject(SessionHello.self)
                 await MainActor.run { self.hellos.append(hello) }
+                if silent { _ = remote; return }
+                replaced?.end(with: LinkError.closed)
                 try await remote.sendSecureObject(ControlAck(accepted: refusal == nil, reason: refusal ?? "",
-                                                             version: SessionHello.currentControlVersion))
-                if refusal == nil { _ = try await remote.receiveSecureObject(ControlSetup.self) }
+                                                             version: SessionHello.currentControlVersion, medium: medium))
+                if refusal == nil {
+                    let setup = try await remote.receiveSecureObject(ControlSetup.self)
+                    await MainActor.run { self.setups.append(setup) }
+                }
                 _ = remote     // held until the far end goes away
             }
             let link = PeerLink(stream: near)
@@ -312,6 +326,151 @@ final class ReconnectTests: XCTestCase {
         XCTAssertNil(host.peerFingerprint)
         try await Task.sleep(nanoseconds: 1_200_000_000)
         XCTAssertEqual(mac.dials, 2)
+    }
+}
+
+/// A session on Wi-Fi moves to Ethernet by itself, without ending.
+@MainActor
+final class MoveToEthernetTests: XCTestCase {
+    private let peer = Peer.manual(host: "192.0.2.1", port: 7)!
+    private let mac = FakeMac()
+    private var offers = 0
+
+    /// Connected over Wi-Fi at the far end; Ethernet turns up when `ethernet` says so.
+    private func connectedOverWiFi(ethernet: @escaping @MainActor () -> Bool) async -> ControlHost {
+        mac.medium = "wifi"
+        mac.closesOldSession = true
+        let host = ControlHost()
+        host.dial = mac.dial
+        host.ourMedium = { _ in .ethernet }
+        host.improveInterval = 0.1
+        host.canMoveNow = { _ in true }
+        host.dialBetter = { [unowned self] peer, name, _ in
+            self.offers += 1
+            guard ethernet() else { return nil }
+            self.mac.medium = "ethernet"
+            return try await self.mac.dial(peer, name)
+        }
+        host.connect(to: peer, localName: "Work")
+        await wait("first connection") { host.state == .connected }
+        XCTAssertEqual(host.path, LinkPath(here: .ethernet, there: .wifi))
+        return host
+    }
+
+    private func wait(_ what: String, timeout: TimeInterval = 6, until condition: @MainActor () -> Bool) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition() {
+            if Date() > deadline { XCTFail("timed out waiting for: \(what)"); return }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+    }
+
+    /// The other Mac closes the old link while the new one is still being set up. The session
+    /// must not end, reconnect, or even flicker.
+    func testTheSessionMovesWithoutEnding() async {
+        let host = await connectedOverWiFi { true }
+        var states: [ControlHost.State] = []
+        let watch = host.$state.dropFirst().sink { states.append($0) }
+
+        await wait("the move") { host.path?.isEthernet == true }
+        try? await Task.sleep(nanoseconds: 200_000_000)      // the old link's reader has ended by now
+
+        XCTAssertEqual(host.state, .connected)
+        XCTAssertEqual(states, [])
+        XCTAssertFalse(host.reconnecting)
+        XCTAssertEqual(mac.dials, 2)
+        XCTAssertEqual(mac.hellos.last?.reconnect, true)      // a kicked controller stays kicked
+        XCTAssertEqual(mac.setups.map(\.medium), ["ethernet", "ethernet"])   // our end, told to the other Mac
+        watch.cancel()
+        host.disconnect()
+        XCTAssertNil(host.path)
+    }
+
+    func testItWaitsUntilEthernetAppears() async {
+        var plugged = false
+        let host = await connectedOverWiFi { plugged }
+        await wait("a look that finds nothing") { self.offers >= 1 }
+        XCTAssertEqual(host.path?.usesWiFi, true)
+        plugged = true
+        await wait("the move") { host.path?.isEthernet == true }
+        host.disconnect()
+    }
+
+    func testOnEthernetItStopsLooking() async {
+        let host = await connectedOverWiFi { true }
+        await wait("the move") { host.path?.isEthernet == true }
+        let looked = offers
+        try? await Task.sleep(nanoseconds: 2_200_000_000)
+        XCTAssertEqual(offers, looked)
+        host.disconnect()
+    }
+
+    /// Mid-drag or mid-word is no time to swap links.
+    func testItWaitsForAPause() async {
+        let host = await connectedOverWiFi { true }
+        host.canMoveNow = { _ in false }
+        try? await Task.sleep(nanoseconds: 1_500_000_000)
+        XCTAssertEqual(offers, 0)
+        XCTAssertEqual(host.path?.usesWiFi, true)
+        host.canMoveNow = { _ in true }
+        await wait("the move") { host.path?.isEthernet == true }
+        host.disconnect()
+    }
+
+    /// Ethernet that is announced but doesn't work must not cost the session that does.
+    func testAMoveThatFailsKeepsTheSession() async {
+        let host = await connectedOverWiFi { true }
+        host.dialBetter = { [unowned self] _, _, _ in self.offers += 1; throw LinkError.closed }
+        await wait("a failed try") { self.offers >= 1 }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(host.state, .connected)
+        XCTAssertEqual(host.path?.usesWiFi, true)
+        XCTAssertEqual(mac.dials, 1)
+        host.disconnect()
+    }
+
+    /// Any Mac could be answering at the announced address.
+    func testADifferentMacOnTheOtherAddressIsRefused() async {
+        let impostor = FakeMac()
+        let host = await connectedOverWiFi { true }
+        host.dialBetter = { [unowned self] peer, name, _ in
+            self.offers += 1
+            return try await impostor.dial(peer, name)
+        }
+        await wait("the try") { self.offers >= 1 && impostor.dials >= 1 }
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(impostor.hellos.count, 0)
+        XCTAssertEqual(host.state, .connected)
+        XCTAssertEqual(host.path?.usesWiFi, true)
+        host.disconnect()
+    }
+
+    /// The old link went and the new one never came up: an ordinary lost link, so it reconnects.
+    func testLosingBothLinksReconnects() async {
+        let host = await connectedOverWiFi { true }
+        host.dialBetter = { [unowned self] peer, name, _ in
+            self.offers += 1
+            self.mac.refusal = "no"
+            let link = try await self.mac.dial(peer, name)
+            self.mac.refusal = nil
+            return link
+        }
+        await wait("the reconnect") { self.mac.dials >= 3 && host.state == .connected }
+        XCTAssertFalse(host.reconnecting)
+        host.disconnect()
+    }
+
+    func testDisconnectDuringAMoveStaysDisconnected() async {
+        let host = await connectedOverWiFi { true }
+        mac.silent = true
+        await wait("the move to start") { self.mac.hellos.count == 2 }
+        host.disconnect()
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(host.state, .idle)
+        XCTAssertNil(host.path)
+        mac.streams.last?.end(with: LinkError.lost)          // what the read timeout does on a socket
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(host.state, .idle)
     }
 }
 

@@ -15,9 +15,9 @@ final class DiscoveryService: ObservableObject {
 
     func start() {
         guard browser == nil else { return }
-        let params = NWParameters()
-        params.includePeerToPeer = true
-        let browser = NWBrowser(for: .bonjour(type: serviceType, domain: nil), using: params)
+        // No peer-to-peer: links only run over LAN addresses, so a Mac found that way couldn't be
+        // reached, and looking for one keeps the Wi-Fi radio hopping off the LAN's channel.
+        let browser = NWBrowser(for: .bonjour(type: serviceType, domain: nil), using: NWParameters())
 
         browser.browseResultsChangedHandler = { [weak self] results, _ in
             let endpoints = results.map(\.endpoint)

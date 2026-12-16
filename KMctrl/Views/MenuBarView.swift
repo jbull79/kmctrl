@@ -28,12 +28,14 @@ struct MenuBarView: View {
                     Button("Disconnect") { manager.disconnectControlled() }
                         .controlSize(.small)
                 }
+                LinkPathLine(path: manager.controlledPath, other: by, showsDetail: false)
             } else {
                 Text("\(discovery.peers.count) nearby device\(discovery.peers.count == 1 ? "" : "s")")
                     .font(.caption).foregroundStyle(.secondary)
             }
 
             ForEach(hub.active.filter { $0.state != .connecting }) { host in
+                HostPathLine(host: host, name: hub.name(of: host))
                 Button("Wake \(hub.name(of: host))'s screen") { host.wakeRemoteDisplay() }
             }
 
@@ -85,6 +87,13 @@ struct MenuBarView: View {
         .padding(Theme.s3)
         .frame(width: 240)
     }
+}
+
+/// Watches the session itself, so the line changes the moment its path does.
+private struct HostPathLine: View {
+    @ObservedObject var host: ControlHost
+    let name: String
+    var body: some View { LinkPathLine(path: host.path, other: name, showsDetail: false) }
 }
 
 /// Brings back the one main window; opening another each time piled them up.

@@ -10,7 +10,7 @@ other machine without admin rights.
 
 ## Download
 
-**[⬇ KMctrl 1.1.1 — download the app](https://github.com/jbull79/kmctrl/releases/download/v1.1.1/KMctrl-1.1.1.zip)** · [all releases](https://github.com/jbull79/kmctrl/releases)
+**[⬇ KMctrl 1.1.2 — download the app](https://github.com/jbull79/kmctrl/releases/download/v1.1.2/KMctrl-1.1.2.zip)** · [all releases](https://github.com/jbull79/kmctrl/releases)
 
 Unsigned, ad-hoc, **macOS 12 Monterey or later, Apple Silicon and Intel** (one universal app).
 macOS quarantines downloaded unsigned apps — clear it (no admin needed on your own files):
@@ -25,6 +25,10 @@ If it still won't open, your MDM enforces Gatekeeper — build locally in Xcode 
 
 - **Discovery** — Bonjour (`_kmctrl._tcp`); peers appear automatically. The link is a raw TCP
   socket with kernel routing, so it works with a VPN up.
+- **Ethernet first** — each Mac announces which of its addresses are Ethernet and which Wi-Fi, and
+  a link uses Ethernet whenever both Macs have it. On Wi-Fi the menu-bar icon, Dock icon and
+  window say so, and the session moves to Ethernet by itself once it's available. Needs
+  1.1.2 on both Macs.
 - **Security** — signed Curve25519 ECDH handshake → AES-GCM session, trust-on-first-use
   fingerprints (same core as NetCatch).
 - **Control** — the controlling Mac captures input and streams relative mouse/keyboard
@@ -107,7 +111,7 @@ across rebuilds (no Apple Developer account needed).
 
 ## Status
 
-1.1.1. The networking/crypto core started out vendored from NetCatch; KMctrl's logic (protocol,
+1.1.2. The networking/crypto core started out vendored from NetCatch; KMctrl's logic (protocol,
 hand-off geometry, key/media-key mapping, clipboard, transport, logs) is covered by
 `KMctrlTests`. Design notes live in `docs/superpowers/specs`.
 

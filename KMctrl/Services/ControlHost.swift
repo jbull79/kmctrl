@@ -65,6 +65,29 @@ final class ControlHost: ObservableObject {
         sendOnQueue(e)
     }
     @Published var lastError: String?
+    /// What the open session runs over, for the icon and window; nil without one.
+    @Published private(set) var path: LinkPath?
+    /// Opens a second link to the other Mac that is better than the path given, or nil if there is
+    /// none. Tests replace these three.
+    var dialBetter: @MainActor (Peer, String, LinkPath) async throws -> PeerLink? = { peer, localName, path in
+        try await TransportConnector.shared.connectBetter(than: path, to: peer, localName: localName)
+    }
+    /// What our end of a link runs over.
+    var ourMedium: (PeerLink) -> LinkMedium? = { $0.localAddress.flatMap(LocalNetwork.medium(of:)) }
+    /// How often a session on Wi-Fi looks for Ethernet. When Ethernet is announced but can't be
+    /// reached, the wait doubles each time up to `improveLimit`.
+    var improveInterval: TimeInterval = 10
+    nonisolated static let improveLimit: TimeInterval = 300
+    private var improveWait: TimeInterval = 10
+    private var nextImprove = 0.0
+    private var improving = false
+    /// The link being left while its session moves to a better one. The other Mac closes it as
+    /// soon as it takes the new one, and that mustn't read as the session ending.
+    private var movingFrom: PeerLink?
+    private var movedLinkEnded = false
+    /// The link a move was tried from and failed, until when the other Mac closing it counts as
+    /// losing it (it let go for a new link that never came up), not as ending the session.
+    private var failedMove: (link: ObjectIdentifier, until: Double)?
     /// Round-trip samples aggregated to one Diagnostics line per second.
     private var latency = LatencyStats()
 
@@ -329,10 +352,16 @@ final class ControlHost: ObservableObject {
                 link.setLowLatency()        // ask Wi-Fi not to batch our input frames
                 let reported = ack.screen.flatMap { $0.isPlausible ? $0 : nil }   // a bad size used to crash Settings
                 if let s = reported { self.onRemoteScreen?(s) }
-                try await link.sendSecureObject(self.layOutHandoff(remote: reported ?? self.remoteScreenFallback ?? .assumedRemote))
+                var setup = self.layOutHandoff(remote: reported ?? self.remoteScreenFallback ?? .assumedRemote)
+                let medium = self.ourMedium(link)
+                setup.medium = medium?.rawValue
+                try await link.sendSecureObject(setup)
                 guard self.connectGeneration == generation else { link.cancel(); return }
                 self.link = link
                 self.linkBox.link = link
+                self.path = LinkPath(here: medium, there: ack.medium.flatMap(LinkMedium.init(rawValue:)))
+                self.improveWait = self.improveInterval
+                self.nextImprove = Self.nowMs() / 1000 + self.improveInterval
                 let attempts = self.reconnectAttempt
                 self.stopReconnecting()
                 self.state = .connected
@@ -350,6 +379,7 @@ final class ControlHost: ObservableObject {
                 self.startWatchdog(on: link)
                 self.screens.start { [weak self] in self?.screensChanged(remote: nil) }
                 DebugLog.log("control host: connected to \(peer.name) (protocol v\(ack.version))")
+                if let line = self.path?.summary(other: peer.name) { DebugLog.log("control host: \(line)") }
             } catch {
                 opened?.cancel()
                 guard self.connectGeneration == generation else { return }   // already disconnected
@@ -379,6 +409,7 @@ final class ControlHost: ObservableObject {
         let old = link
         link = nil
         linkBox.link = nil
+        path = nil
         state = .idle; peerName = nil; currentPeer = nil; peerFingerprint = nil
         latency = LatencyStats()
         stopReconnecting()
@@ -397,7 +428,9 @@ final class ControlHost: ObservableObject {
     /// session or the retries, so nothing happens unless `link` is still the current one.
     /// Capture isn't resumed afterwards: the keyboard stays on this Mac until you switch again.
     private func linkEnded(_ link: PeerLink, lost: Bool) {
+        if movingFrom === link { movedLinkEnded = true; return }
         guard self.link === link, state != .idle else { return }
+        let lost = lost || (failedMove.map { $0.link == ObjectIdentifier(link) && Self.nowMs() < $0.until } ?? false)
         guard lost, let peer = currentPeer else { disconnect(); return }
         DebugLog.log("control host: lost the link to \(peer.name) — reconnecting", .warn)
         disconnect()                 // gives the pointer back now, not after the retries
@@ -645,6 +678,123 @@ final class ControlHost: ObservableObject {
         if state == .connected, watchdog.heartbeatDue(at: now) {
             sendOnQueue(ControlEvent(kind: .ping, dx: Self.nowMs()))
         }
+        improvePath(from: link, at: now)
+    }
+
+    // MARK: Moving to Ethernet
+
+    private enum Improvement { case nothingBetter, busy, moved, failed }
+
+    /// On Wi-Fi, look every `improveInterval` for a way with Ethernet in it, and move the open
+    /// session there.
+    private func improvePath(from link: PeerLink, at now: Double) {
+        guard !improving, let path, path.usesWiFi, now >= nextImprove, let peer = currentPeer else { return }
+        improving = true
+        let generation = connectGeneration
+        Task { [weak self] in
+            guard let self else { return }
+            let result = await self.moveToBetterPath(than: path, from: link, peer: peer, generation: generation)
+            self.improving = false
+            guard self.connectGeneration == generation else { return }
+            switch result {
+            case .nothingBetter, .busy: self.improveWait = self.improveInterval
+            case .moved, .failed: self.improveWait = min(self.improveWait * 2, Self.improveLimit)
+            }
+            self.nextImprove = Self.nowMs() / 1000 + self.improveWait
+        }
+    }
+
+    /// The new link is opened and checked first, while the old one carries on. Only then does the
+    /// session move: the other Mac swaps sessions when the same controller comes back, so this
+    /// works with every version. Input made in that moment waits on `flushQueue` and goes out on
+    /// the new link.
+    private func moveToBetterPath(than path: LinkPath, from old: PeerLink, peer: Peer, generation: Int) async -> Improvement {
+        var opened: PeerLink?
+        func isCurrent() -> Bool { connectGeneration == generation && link === old }
+        do {
+            // Before dialling too: someone typing, or sleeping displays, shouldn't have the
+            // other Mac answering a connection every few seconds that comes to nothing.
+            guard await quietMoment(while: isCurrent) else { return .busy }
+            guard let new = try await dialBetter(peer, sessionLocalName, path) else { return .nothingBetter }
+            opened = new
+            guard new.remoteFingerprint == peerFingerprint else {
+                DebugLog.log("control host: the Mac answering on the other address isn't \(peer.name) — staying on Wi-Fi", .error)
+                new.cancel(); return .failed
+            }
+            guard await quietMoment(while: isCurrent) else { new.cancel(); return .busy }
+        } catch {
+            DebugLog.log("control host: couldn't move \(peer.name) off Wi-Fi — \(error.localizedDescription)", .warn)
+            return .failed
+        }
+        guard let new = opened else { return .failed }
+
+        movingFrom = old; movedLinkEnded = false
+        flushQueue.suspend()
+        var moved = false
+        do {
+            new.stream.setReadTimeout(Self.moveTimeout)
+            try await new.sendSecureObject(SessionHello(kind: .control, version: SessionHello.currentControlVersion, reconnect: true))
+            let ack = try await new.receiveSecureObject(ControlAck.self)
+            new.stream.setReadTimeout(0)
+            guard ack.accepted, SessionHello.isSupported(controlVersion: ack.version) else { throw LinkError.rejected }
+            new.setLowLatency()
+            if isCurrent() {
+                let medium = ourMedium(new)
+                let reported = ack.screen.flatMap { $0.isPlausible ? $0 : nil }
+                var setup = layOutHandoff(remote: reported ?? remoteScreen ?? .assumedRemote)
+                setup.medium = medium?.rawValue
+                try await new.sendSecureObject(setup)
+                if isCurrent() {
+                    link = new
+                    linkBox.link = new
+                    self.path = LinkPath(here: medium, there: ack.medium.flatMap(LinkMedium.init(rawValue:)))
+                    latency = LatencyStats()
+                    startReturnReader(link: new)
+                    startWatchdog(on: new)
+                    moved = true
+                }
+            }
+        } catch {
+            DebugLog.log("control host: couldn't move \(peer.name) off Wi-Fi — \(error.localizedDescription)", .warn)
+        }
+        movingFrom = nil
+        flushQueue.resume()
+        if moved {
+            old.cancel()
+            DebugLog.log("control host: moved the session to \(peer.name) — \(self.path?.summary(other: peer.name) ?? "path unknown")")
+            return .moved
+        }
+        new.cancel()
+        // The other Mac may have let the old link go for the new one, or be about to.
+        failedMove = (ObjectIdentifier(old), Self.nowMs() + Self.moveTimeout * 1000)
+        if movedLinkEnded { linkEnded(old, lost: true) }
+        return .failed
+    }
+
+    /// How long the other Mac may take to accept the move; input waits meanwhile.
+    nonisolated static let moveTimeout: TimeInterval = 2
+    /// How long to wait for a pause in the typing and pointing before trying again later. The
+    /// other Mac gives an open connection 15 s to say what it wants.
+    nonisolated static let quietLimit: TimeInterval = 8
+
+    /// Nothing held down and no input for half a second, or not driving at all: moving then can't
+    /// drop a drag or a held key. Displays must be awake to lay the hand-off out.
+    var canMoveNow: (_ capturing: Bool) -> Bool = { capturing in
+        guard !HandoffMonitor.current().isEmpty else { return false }
+        guard capturing else { return true }
+        let anyInput = CGEventType(rawValue: ~0)!
+        return NSEvent.pressedMouseButtons == 0
+            && NSEvent.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
+            && CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: anyInput) >= 0.5
+    }
+
+    private func quietMoment(while isCurrent: () -> Bool) async -> Bool {
+        let deadline = Self.nowMs() + Self.quietLimit * 1000
+        while isCurrent(), Self.nowMs() < deadline {
+            if canMoveNow(state == .capturing) { return true }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        return false
     }
 
     /// Start edge-bump capture (global tap). Forwarding feeds the same buffer + sync send

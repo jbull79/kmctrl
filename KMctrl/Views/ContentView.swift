@@ -104,7 +104,8 @@ struct ContentView: View {
                     Button("Disconnect") { manager.disconnectControlled() }
                         .buttonStyle(.borderedProminent).controlSize(.small)
                 }
-                .padding(.bottom, Theme.s1)
+                LinkPathLine(path: manager.controlledPath, other: by)
+                    .padding(.bottom, Theme.s1)
             }
             Toggle("Accept keyboard & mouse control from trusted Macs", isOn: $acceptControl)
                 .toggleStyle(.switch)
@@ -139,6 +140,7 @@ private struct HostCard: View {
                 }
                 Button("Disconnect") { host.disconnect() }
             }
+            LinkPathLine(path: host.path, other: name)
             if let err = host.lastError { Text(err).font(.caption).foregroundStyle(.red) }
             if host.state == .connected {
                 Button { host.beginCapture() } label: {

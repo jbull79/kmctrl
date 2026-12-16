@@ -14,12 +14,15 @@ final class ControlHub: ObservableObject {
     @Published private(set) var capturing: ControlHost?
     /// Any session open or opening: the re-grab hotkey is live then.
     @Published private(set) var anyActive = false
+    /// Any open session has an end on Wi-Fi.
+    @Published private(set) var usesWiFi = false
 
     /// Shared by every session: no edge watcher switches while any Mac is being driven.
     private let capturingFlag = LockedFlag()
     private var names: [ObjectIdentifier: String] = [:]
     private var tiles: [ObjectIdentifier: CGRect] = [:]
     private var watchers: [ObjectIdentifier: AnyCancellable] = [:]
+    private var pathWatchers: [ObjectIdentifier: AnyCancellable] = [:]
     private weak var lastCaptured: ControlHost?
 
     // Shared settings and hooks, applied to every session.
@@ -72,6 +75,13 @@ final class ControlHub: ObservableObject {
             Task { @MainActor in
                 guard let self, let h else { return }
                 self.stateChanged(h, from: old, to: state, fingerprint: fingerprint)
+            }
+        }
+        pathWatchers[id] = h.$path.removeDuplicates().dropFirst().sink { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                let onWiFi = self.hosts.contains { $0.path?.usesWiFi == true }
+                if self.usesWiFi != onWiFi { self.usesWiFi = onWiFi }
             }
         }
         hosts.append(h)

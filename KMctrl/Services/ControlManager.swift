@@ -54,6 +54,8 @@ final class ControlManager: ObservableObject {
 
     /// Peer currently controlling this Mac, if any.
     @Published var controlActiveFrom: String?
+    /// What that session runs over, for the icon and window.
+    @Published private(set) var controlledPath: LinkPath?
     /// A first-time request from an untrusted peer to control this Mac.
     @Published var pendingControlRequest: ControlApprovalRequest?
     /// An unanswered Allow prompt is declined after this long, freeing the connection.
@@ -80,7 +82,7 @@ final class ControlManager: ObservableObject {
     private let pathMonitor = NWPathMonitor()
     private var pathMonitorStarted = false
     /// The LAN addresses the listener took; a change in any of them rebinds it.
-    private var lastBoundIPs: [String] = []
+    private var lastBound: [LANAddress] = []
     private var rebindTask: Task<Void, Never>?
 
     init(settings: AppSettings) {
@@ -94,7 +96,7 @@ final class ControlManager: ObservableObject {
         DebugLog.log("services: starting as '\(settings.deviceName)', listen port \(settings.port)")
         discovery.ownServiceName = settings.deviceName
         receiver.start(serviceName: settings.deviceName, port: settings.port)
-        lastBoundIPs = LocalNetwork.ipv4Addresses()
+        lastBound = LocalNetwork.lanInterfaces()
         discovery.start()
         startPathMonitorIfNeeded()
     }
@@ -117,13 +119,11 @@ final class ControlManager: ObservableObject {
     }
 
     private func handlePathChange() {
-        guard LocalNetwork.ipv4Addresses() != lastBoundIPs else { return }
         rebindTask?.cancel()
         rebindTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 800_000_000)
             guard let self, !Task.isCancelled else { return }
-            let settled = LocalNetwork.ipv4Addresses()
-            guard settled != self.lastBoundIPs else { return }
+            guard LocalNetwork.lanInterfaces() != self.lastBound else { return }
             DebugLog.log("network: LAN address changed — rebinding listener", .warn)
             self.restartServices()
         }
@@ -177,7 +177,8 @@ final class ControlManager: ObservableObject {
                     let screen = accepted ? ScreenGeometry.mainDisplay() : nil
                     try await link.sendSecureObject(ControlAck(
                         accepted: accepted, reason: accepted ? "" : "\(self.settings.deviceName) declined control",
-                        version: SessionHello.currentControlVersion, screen: screen))
+                        version: SessionHello.currentControlVersion, screen: screen,
+                        medium: link.localAddress.flatMap(LocalNetwork.medium(of:))?.rawValue))
                     self.reportedScreen = screen
                     guard accepted else {
                         DebugLog.log("incoming: control declined", .warn)
@@ -199,6 +200,7 @@ final class ControlManager: ObservableObject {
         let replaced = Self.replacesSession(of: controlledLink?.remoteFingerprint, with: link.remoteFingerprint) ? controlledLink : nil
         controlActiveFrom = name
         controlledLink = link
+        controlledPath = LinkPath(here: link.localAddress.flatMap(LocalNetwork.medium(of:)))
         replaced?.cancel()      // lets go of anything its dead session left held down
         badge.show(controller: name) { [weak self] in self?.disconnectControlled() }
         clipboard.setActive(true, sessionFingerprint: link.remoteFingerprint)
@@ -212,6 +214,7 @@ final class ControlManager: ObservableObject {
                 let setup = try await link.receiveSecureObject(ControlSetup.self)
                 injector.configureReturn(setup)
                 await self.keepArrangement(setup.arrangement, from: name)
+                await self.controllerRunsOver(setup.medium.flatMap(LinkMedium.init(rawValue:)), link: link)
                 injector.onReturn = { at, zone in _ = link.sendSecureObjectSync(ControlReturn(at: [at.x, at.y], zone: zone)) }
                 var stats = ReceiveStats()
                 var pulse = ActivityPulse()                 // remote input keeps us awake like local use
@@ -275,10 +278,18 @@ final class ControlManager: ObservableObject {
             clipboard.setActive(false, sessionFingerprint: "")
             controlActiveFrom = nil
             controlledLink = nil
+            controlledPath = nil
             badge.hide()
         }
         link.cancel()
         DebugLog.log("control: session ended (\(name))")
+    }
+
+    /// The controller said what its end of `link` runs over: now the whole path is known.
+    private func controllerRunsOver(_ medium: LinkMedium?, link: PeerLink) {
+        guard controlledLink === link else { return }
+        controlledPath?.there = medium
+        if let name = controlActiveFrom, let line = controlledPath?.summary(other: name) { DebugLog.log("control: \(line)") }
     }
 
     /// Ask the controlling Mac for its diagnostics log (it comes back as a `.log` event). False

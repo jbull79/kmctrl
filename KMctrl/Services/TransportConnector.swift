@@ -15,7 +15,11 @@ final class TransportConnector {
     /// the last address gets the full 15 s (the other Mac may be showing a Keychain prompt).
     var otherHandshakeTimeout: TimeInterval = 4
     /// Opens the raw socket. Tests replace it to see which thread it runs on.
-    var openSocket: @Sendable (String, UInt16, TimeInterval) throws -> POSIXByteStream = POSIXByteStream.connect
+    var openSocket: @Sendable (String, UInt16, TimeInterval) throws -> POSIXByteStream = {
+        try POSIXByteStream.connectPreferringEthernet(host: $0, port: $1, timeout: $2)
+    }
+    /// This Mac's LAN addresses, for choosing between the other Mac's. Tests replace it.
+    var localAddresses: () -> [LANAddress] = LocalNetwork.lanInterfaces
     /// Finds where the peer listens, waiting up to the given seconds. Tests replace it.
     var lookup: @MainActor (NWEndpoint, TimeInterval) async -> PeerAddresses? = TransportConnector.addresses
 
@@ -31,7 +35,24 @@ final class TransportConnector {
             DebugLog.log("connect: no address for \(peer.name) after \(lookupMs) ms", .warn)
             throw LinkError.addressNotFound(peer.name)
         }
-        DebugLog.log("connect: found \(peer.name) at \(found.hosts.joined(separator: ", ")) port \(found.port) in \(lookupMs) ms")
+        let ordered = LinkRoute.dialOrder(found.hosts, media: found.media, local: localAddresses())
+        let listed = ordered.map { h in found.media[h].map { "\(h) (\($0.rawValue))" } ?? h }
+        DebugLog.log("connect: found \(peer.name) at \(listed.joined(separator: ", ")) port \(found.port) in \(lookupMs) ms")
+        return try await dial(PeerAddresses(hosts: ordered, port: found.port, media: found.media), peer: peer, localName: localName)
+    }
+
+    /// A second link to `peer` with fewer ends on Wi-Fi than `path`, or nil if there's no way to
+    /// have one now. Throws when there should be but it couldn't be opened.
+    func connectBetter(than path: LinkPath, to peer: Peer, localName: String) async throws -> PeerLink? {
+        guard let found = await lookup(peer.endpoint, 4) else { return nil }
+        let better = LinkRoute.better(than: path, found.hosts, media: found.media, local: localAddresses())
+        guard !better.isEmpty else { return nil }
+        DebugLog.log("connect: a better way to \(peer.name) than Wi-Fi turned up — trying \(better.joined(separator: ", "))")
+        return try await dial(PeerAddresses(hosts: better, port: found.port), peer: peer, localName: localName)
+    }
+
+    /// Try each address in turn until one connects and completes the handshake.
+    private func dial(_ found: PeerAddresses, peer: Peer, localName: String) async throws -> PeerLink {
         let open = openSocket
         var lastError: Error?
         for (i, host) in found.hosts.enumerated() {
@@ -58,7 +79,8 @@ final class TransportConnector {
 
     /// Resolve a peer's endpoint to a display "host:port" string (Bonjour → IP).
     func resolveAddress(of peer: Peer) async -> String? {
-        guard let r = await lookup(peer.endpoint, 4), let host = r.hosts.first else { return nil }
+        guard let r = await lookup(peer.endpoint, 4),
+              let host = LinkRoute.dialOrder(r.hosts, media: r.media, local: localAddresses()).first else { return nil }
         return "\(host):\(r.port)"
     }
 

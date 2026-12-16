@@ -153,6 +153,33 @@ final class TransportOrderTests: XCTestCase {
         XCTAssertEqual(BonjourResolver.listeningFirst(["192.168.1.68"], listening: nil), ["192.168.1.68"])
     }
 
+    /// 2026-12-16: Bonjour had only handed over the Wi-Fi address when the lookup ended, though
+    /// the other Mac's record named Ethernet. The session ran over Wi-Fi and the pointer lagged.
+    func testTheListeningAddressIsDialledEvenWhenBonjourHasNotListedItYet() {
+        XCTAssertEqual(BonjourResolver.listeningFirst(["192.168.1.68"], listening: "192.168.1.249"),
+                       ["192.168.1.249", "192.168.1.68"])
+    }
+
+    /// The record isn't authenticated, so it can't send us off the network the Mac was found on.
+    func testAListeningAddressOnAnotherNetworkIsIgnored() {
+        for bad in ["10.9.9.9", "192.168.2.249", "192.168.1", "192.168.1.999", "192.168.1.evil.example", ""] {
+            XCTAssertEqual(BonjourResolver.listeningFirst(["192.168.1.68"], listening: bad), ["192.168.1.68"], bad)
+        }
+    }
+
+    /// mDNS can list the other Mac's loopback address; dialling it would reach this Mac.
+    func testLoopbackIsNeverDialled() {
+        func address(_ ip: String) -> Data {
+            var sa = sockaddr_in()
+            sa.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            sa.sin_family = sa_family_t(AF_INET)
+            inet_pton(AF_INET, ip, &sa.sin_addr)
+            return withUnsafeBytes(of: &sa) { Data($0) }
+        }
+        XCTAssertEqual(BonjourResolver.ipv4Hosts(["192.168.1.249", "127.0.0.1", "192.168.1.68"].map(address)),
+                       ["192.168.1.249", "192.168.1.68"])
+    }
+
     /// Found, but nothing answered: say so, rather than "couldn't find".
     func testUnreachableSaysItWasFound() {
         let text = LinkError.unreachable("Joe’s MacBook Pro", ["192.168.1.249"]).localizedDescription

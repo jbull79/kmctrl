@@ -16,6 +16,8 @@ final class AppModel: ObservableObject {
     /// The main window, captured when ContentView first appears. SwiftUI keeps it alive
     /// when closed, so the re-grab hotkey can bring it back from menu-bar-only use.
     weak var mainWindow: NSWindow?
+    /// A session, either way round, has an end on Wi-Fi: the icons say so.
+    @Published private(set) var onWiFi = false
     private var bag = Set<AnyCancellable>()
 
     private init() {
@@ -55,6 +57,14 @@ final class AppModel: ObservableObject {
             .map { on, active in on && active }
             .removeDuplicates()
             .sink { [hotkey] on in hotkey.setEnabled(on) }
+            .store(in: &bag)
+        hub.$usesWiFi.combineLatest(manager.$controlledPath)
+            .map { driving, driven in driving || driven?.usesWiFi == true }
+            .removeDuplicates().dropFirst()
+            .sink { [weak self] on in
+                self?.onWiFi = on
+                NSApplication.shared.dockTile.badgeLabel = on ? "Wi-Fi" : nil
+            }
             .store(in: &bag)
         // Clipboard sync follows the controlling session's lifetime.
         // Clipboard travels over whichever control link this Mac is on: as the controlled
@@ -186,11 +196,13 @@ struct KMctrlApp: App {
             .windowResizability(.contentSize)
             .windowToolbarStyle(.unified)
 
-        MenuBarExtra("KMctrl", systemImage: "keyboard", isInserted: Binding(
+        MenuBarExtra(isInserted: Binding(
             get: { model.settings.menuBarVisible },
             set: { model.settings.menuBarVisible = $0 })
         ) {
             MenuBarView().kmctrlEnvironment(model)
+        } label: {
+            Image(nsImage: MenuBarIcon.image(onWiFi: model.onWiFi))
         }
         .menuBarExtraStyle(.window)
 

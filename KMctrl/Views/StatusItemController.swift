@@ -9,17 +9,23 @@ final class StatusItemController: NSObject {
     private var item: NSStatusItem?
     private let popover = NSPopover()
     private var visible: AnyCancellable?
+    private var wifi: AnyCancellable?
+    private var onWiFi = false
 
     func install(model: AppModel) {
         popover.behavior = .transient
         popover.contentViewController = NSHostingController(rootView: MenuBarView().kmctrlEnvironment(model))
         visible = model.settings.$menuBarVisible.removeDuplicates().sink { [weak self] on in self?.show(on) }
+        wifi = model.$onWiFi.removeDuplicates().sink { [weak self] on in
+            self?.onWiFi = on
+            self?.item?.button?.image = MenuBarIcon.image(onWiFi: on)
+        }
     }
 
     private func show(_ on: Bool) {
         if on, item == nil {
-            let i = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-            i.button?.image = NSImage(systemSymbolName: "keyboard", accessibilityDescription: "KMctrl")
+            let i = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+            i.button?.image = MenuBarIcon.image(onWiFi: onWiFi)
             i.button?.target = self
             i.button?.action = #selector(toggle(_:))
             item = i

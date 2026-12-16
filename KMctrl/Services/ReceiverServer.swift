@@ -25,7 +25,7 @@ final class ReceiverServer: ObservableObject {
 
     func start(serviceName: String, port: UInt16) {
         stop()
-        let addresses = LocalNetwork.ipv4Addresses()
+        let addresses = LocalNetwork.lanInterfaces()
         guard !addresses.isEmpty else {
             // Never fall back to every address: that would include VPN tunnels. The network
             // monitor starts the listener again once a LAN address appears.
@@ -52,29 +52,29 @@ final class ReceiverServer: ObservableObject {
     /// Listens on every LAN address (Ethernet and Wi-Fi when both are up), never on a VPN,
     /// tunnel or virtual machine network. A Mac on both has been seen unreachable on one, and
     /// the other Mac then needs the second.
-    private func startPOSIX(serviceName: String, port: UInt16, addresses: [String]) -> Bool {
+    private func startPOSIX(serviceName: String, port: UInt16, addresses: [LANAddress]) -> Bool {
         var actualPort = port
-        var bound: [String] = []
-        for ip in addresses {
+        var bound: [LANAddress] = []
+        for address in addresses {
+            let ip = address.ip
             // The first socket may have taken a port chosen by the system (port 0); the rest
             // follow it so the advertised port reaches all of them.
             guard let (fd, p) = Self.listen(on: ip, port: actualPort) else { continue }
             actualPort = p
             listenFDs.append(fd)
-            bound.append(ip)
+            bound.append(address)
             startAccepting(fd, on: ip)
         }
         guard !listenFDs.isEmpty else { return false }
         isRunning = true
         lastError = nil
-        DebugLog.log("listener: POSIX ready on port \(actualPort) as '\(serviceName)', on \(bound.joined(separator: ", "))")
+        DebugLog.log("listener: POSIX ready on port \(actualPort) as '\(serviceName)', on \(bound.map(\.label).joined(separator: ", "))")
 
         // Advertise over Bonjour (NetService just publishes the record; it doesn't own the socket).
         let service = NetService(domain: "", type: "\(serviceType).", name: serviceName, port: Int32(actualPort))
-        // Bonjour hands out every address; name the best one listening so the other Mac dials it first.
-        if let first = bound.first {
-            service.setTXTRecord(NetService.data(fromTXTRecord: [BonjourResolver.listenAddressKey: Data(first.utf8)]))
-        }
+        // Bonjour hands out every address without saying which is Ethernet. This does, so the
+        // other Mac can prefer it, and move to it when one appears.
+        service.setTXTRecord(NetService.data(fromTXTRecord: BonjourResolver.record(for: bound)))
         service.publish()
         advertiser = service
         return true

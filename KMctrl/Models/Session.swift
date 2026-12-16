@@ -40,7 +40,8 @@ struct SessionHello: Codable {
     /// v6 peers, since an older one drops the session on the unknown kind or reads the reply as
     /// a return of control.
     /// v7 (1.0) drops the experimental binary codec: control frames are JSON only, so 1.0 and
-    /// 0.8.x don't mix.
+    /// 0.8.x don't mix. 1.1.2 adds what each end runs over (`ControlAck.medium`,
+    /// `ControlSetup.medium`): optional JSON fields that older v7 peers ignore.
     /// The controlled Mac echoes its own version in `ControlAck.version`.
     static let currentControlVersion = 7
     /// The oldest protocol a session runs with. Below it the two Macs refuse each other with a

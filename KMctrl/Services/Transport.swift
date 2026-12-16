@@ -113,6 +113,18 @@ final class POSIXByteStream: ByteStream, @unchecked Sendable {
 
     func open() async throws { /* already connected/accepted */ }
 
+    /// This Mac's end of the connection, which says which interface it runs over.
+    var localAddress: String? { closed ? nil : Self.localAddress(of: fd) }
+
+    static func localAddress(of fd: Int32) -> String? {
+        var a = sockaddr_in(); var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let ok = withUnsafeMutablePointer(to: &a) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &len) }
+        }
+        guard ok == 0, a.sin_family == sa_family_t(AF_INET) else { return nil }
+        return String(cString: inet_ntoa(a.sin_addr))
+    }
+
     func setReadTimeout(_ seconds: TimeInterval) {
         var tv = timeval(tv_sec: Int(seconds), tv_usec: Int32((seconds - Double(Int(seconds))) * 1_000_000))
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
@@ -195,9 +207,21 @@ final class POSIXByteStream: ByteStream, @unchecked Sendable {
 
     // MARK: Connect / listen helpers
 
+    /// Connect to `host` from our Ethernet when the system would have used Wi-Fi though both are
+    /// on the same network; otherwise, or if that fails, whichever way the system goes.
+    static func connectPreferringEthernet(host: String, port: UInt16, timeout: TimeInterval) throws -> POSIXByteStream {
+        if let wired = LinkRoute.wiredSource(insteadOf: LocalNetwork.naturalSource(toward: host), to: host,
+                                             among: LocalNetwork.lanInterfaces()) {
+            if let stream = try? connect(host: host, port: port, timeout: min(timeout, 2), interface: wired.name) { return stream }
+            DebugLog.log("connect: couldn't reach \(host) over Ethernet (\(wired.name)) — using the system's route", .warn)
+        }
+        return try connect(host: host, port: port, timeout: timeout)
+    }
+
     /// Connect a POSIX TCP socket to `host:port` (kernel-routed, like `nc`) with a bounded
     /// non-blocking connect timeout. `host` may be an IPv4/IPv6 literal or a DNS name.
-    static func connect(host: String, port: UInt16, timeout: TimeInterval) throws -> POSIXByteStream {
+    /// `interface` (e.g. en9) keeps an IPv4 connection on that one; nil leaves it to the system.
+    static func connect(host: String, port: UInt16, timeout: TimeInterval, interface: String? = nil) throws -> POSIXByteStream {
         var hints = addrinfo(ai_flags: 0, ai_family: AF_UNSPEC, ai_socktype: SOCK_STREAM,
                              ai_protocol: IPPROTO_TCP, ai_addrlen: 0, ai_canonname: nil,
                              ai_addr: nil, ai_next: nil)
@@ -213,6 +237,12 @@ final class POSIXByteStream: ByteStream, @unchecked Sendable {
             defer { cursor = ai.pointee.ai_next }
             let fd = socket(ai.pointee.ai_family, ai.pointee.ai_socktype, ai.pointee.ai_protocol)
             if fd < 0 { lastErrno = errno; continue }
+            if let interface {
+                var index = if_nametoindex(interface)
+                guard index != 0, setsockopt(fd, IPPROTO_IP, IP_BOUND_IF, &index, socklen_t(MemoryLayout<UInt32>.size)) == 0 else {
+                    lastErrno = errno; Darwin.close(fd); continue
+                }
+            }
             let flags = fcntl(fd, F_GETFL, 0)
             _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
             let r = Darwin.connect(fd, ai.pointee.ai_addr, ai.pointee.ai_addrlen)

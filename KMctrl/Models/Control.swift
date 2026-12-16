@@ -47,9 +47,11 @@ struct ControlAck: Codable {
     var version: Int = 1
     /// The controlled Mac's main display (v4), so the controller can line up the edge switch.
     var screen: ScreenGeometry? = nil
+    /// What the controlled Mac's end of this link runs over (a `LinkMedium`). Absent before 1.1.2.
+    var medium: String? = nil
 
-    init(accepted: Bool, reason: String = "", version: Int = 1, screen: ScreenGeometry? = nil) {
-        self.accepted = accepted; self.reason = reason; self.version = version; self.screen = screen
+    init(accepted: Bool, reason: String = "", version: Int = 1, screen: ScreenGeometry? = nil, medium: String? = nil) {
+        self.accepted = accepted; self.reason = reason; self.version = version; self.screen = screen; self.medium = medium
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -57,6 +59,7 @@ struct ControlAck: Codable {
         reason = try c.decodeIfPresent(String.self, forKey: .reason) ?? ""
         version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
         screen = try c.decodeIfPresent(ScreenGeometry.self, forKey: .screen)
+        medium = try c.decodeIfPresent(String.self, forKey: .medium)
     }
 }
 
@@ -77,6 +80,9 @@ struct ControlSetup: Codable {
     /// v5: the controller's monitors and where the controlled Mac sits among them, shown
     /// read-only on the controlled Mac. Sanitised before use.
     var arrangement: ArrangementSnapshot? = nil
+    /// What the controller's end of this link runs over (a `LinkMedium`), sent as a session
+    /// starts. Absent before 1.1.2 and in `.edgeSetup` events.
+    var medium: String? = nil
 }
 
 /// v5: one way back to the controller — a side of the controlled Mac's screen and the stretch

@@ -55,6 +55,9 @@ final class PeerLink: @unchecked Sendable {
 
     func cancel() { stream.close() }
 
+    /// This Mac's address on the link; nil when it isn't a network socket.
+    var localAddress: String? { (stream as? POSIXByteStream)?.localAddress }
+
     /// Request low-latency treatment for this link (control sessions only).
     func setLowLatency() { (stream as? POSIXByteStream)?.setLowLatency() }
 
