@@ -40,7 +40,7 @@ struct ContentView: View {
 
     private var header: some View {
         HStack(spacing: Theme.s2) {
-            Image(systemName: "keyboard").foregroundStyle(.tint)
+            Image(nsImage: MenuBarIcon.mark()).renderingMode(.template).foregroundStyle(.tint)
             Text(settings.deviceName).fontWeight(.semibold)
             Spacer()
             if let by = manager.controlActiveFrom {

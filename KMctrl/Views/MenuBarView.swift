@@ -16,7 +16,7 @@ struct MenuBarView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.s2) {
             HStack(spacing: Theme.s2) {
-                Image(systemName: "keyboard").foregroundStyle(.tint)
+                Image(nsImage: MenuBarIcon.mark()).renderingMode(.template).foregroundStyle(.tint)
                 Text(settings.deviceName).fontWeight(.semibold).lineLimit(1)
                 Spacer()
             }
