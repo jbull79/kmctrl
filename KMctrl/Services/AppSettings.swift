@@ -61,6 +61,12 @@ final class AppSettings: ObservableObject {
     @Published var showControlledBadge: Bool { didSet { defaults.set(showControlledBadge, forKey: Keys.showControlledBadge) } }
     /// Mirror text/image clipboard changes with the session peer (trusted Macs, during a session).
     @Published var clipboardSyncEnabled: Bool { didSet { defaults.set(clipboardSyncEnabled, forKey: Keys.clipboardSync) } }
+    /// Master switch for remote windows (experimental). Off: no Windows button, no sharing,
+    /// window requests from other Macs refused; nothing else in KMctrl changes.
+    @Published var remoteWindowsEnabled: Bool { didSet { defaults.set(remoteWindowsEnabled, forKey: Keys.remoteWindows) } }
+    /// Let trusted Macs view and use this Mac's windows. Off until the user turns it on, and
+    /// only counts while `remoteWindowsEnabled` is on.
+    @Published var shareWindows: Bool { didSet { defaults.set(shareWindows, forKey: Keys.shareWindows) } }
     /// Daily GitHub releases check (Settings → General).
     @Published var updateCheckEnabled: Bool { didSet { defaults.set(updateCheckEnabled, forKey: Keys.updateCheck) } }
     /// ⌃⌥⌘K re-enters capture on an open session (Carbon hotkey, no permissions).
@@ -100,6 +106,8 @@ final class AppSettings: ObservableObject {
         static let regrabHotkey = "kmctrl.regrabHotkeyEnabled"
         static let updateCheck = "kmctrl.updateCheckEnabled"
         static let clipboardSync = "kmctrl.clipboardSyncEnabled"
+        static let shareWindows = "kmctrl.shareWindows"
+        static let remoteWindows = "kmctrl.feature.remoteWindows"
         static let showControlledBadge = "kmctrl.showControlledBadge"
     }
 
@@ -177,6 +185,8 @@ final class AppSettings: ObservableObject {
         regrabHotkeyEnabled = defaults.object(forKey: Keys.regrabHotkey) as? Bool ?? true
         updateCheckEnabled = defaults.object(forKey: Keys.updateCheck) as? Bool ?? true
         clipboardSyncEnabled = defaults.object(forKey: Keys.clipboardSync) as? Bool ?? true
+        shareWindows = defaults.bool(forKey: Keys.shareWindows)
+        remoteWindowsEnabled = defaults.bool(forKey: Keys.remoteWindows)
         showControlledBadge = AppSettings.savedValue(Keys.showControlledBadge) as? Bool ?? true
     }
 }

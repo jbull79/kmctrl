@@ -1,10 +1,12 @@
 import Foundation
 
-/// What a connection is for, sent right after the (authenticated) handshake. KMctrl has one
-/// kind: the keyboard/mouse control stream, which also carries the clipboard hand-off,
-/// arrangement and logs. Anything else is refused.
+/// What a connection is for, sent right after the (authenticated) handshake: the keyboard/mouse
+/// control stream (which also carries the clipboard hand-off, arrangement and logs), or one
+/// shared window (see `WindowMessage`). KMctrl 1.1.3 and older know only `control` and drop a
+/// connection that asks for anything else.
 enum SessionKind: String, Codable {
     case control
+    case window
 }
 
 /// One clipboard update pushed to trusted peers. Text and/or a PNG image.

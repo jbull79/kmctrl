@@ -102,6 +102,27 @@ final class POSIXByteStream: ByteStream, @unchecked Sendable {
         setsockopt(fd, SOL_SOCKET, SO_NET_SERVICE_TYPE, &svc, socklen_t(MemoryLayout<Int32>.size))
     }
 
+    /// Mark this socket as interactive video, for a shared window's stream.
+    func setInteractiveVideo() {
+        var svc = Int32(NET_SERVICE_TYPE_VI)
+        setsockopt(fd, SOL_SOCKET, SO_NET_SERVICE_TYPE, &svc, socklen_t(MemoryLayout<Int32>.size))
+    }
+
+    /// Keep at most `bytes` unsent in the kernel: past that the socket stops reading as
+    /// writable, so `waitWritable` holds the next frame in KMctrl, where it can still be
+    /// dropped for a newer one.
+    func setNotSentLowWater(_ bytes: Int32) {
+        var b = bytes
+        setsockopt(fd, IPPROTO_TCP, TCP_NOTSENT_LOWAT, &b, socklen_t(MemoryLayout<Int32>.size))
+    }
+
+    /// Wait up to `ms` for the socket to take more data. False on timeout or a closed socket.
+    func waitWritable(ms: Int32) -> Bool {
+        guard !closed else { return false }
+        var p = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+        return poll(&p, 1, ms) == 1 && p.revents & Int16(POLLOUT) != 0
+    }
+
     /// Run `hook` exactly once when the stream is closed (used to release a slot in the
     /// inbound connection limiter).
     func setOnClose(_ hook: @escaping () -> Void) {

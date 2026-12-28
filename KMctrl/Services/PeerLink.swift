@@ -145,6 +145,17 @@ final class PeerLink: @unchecked Sendable {
         return ok
     }
 
+    /// Seal a window-session payload (its first byte says what it is) and write it on the sync
+    /// path. False when the socket write failed (or the link isn't POSIX).
+    func sendWindowSync(_ payload: Data) -> Bool { sendSealedSync(payload) }
+
+    /// A window-session JSON message, sealed and sent on the sync path.
+    @discardableResult
+    func sendWindowMessage(_ m: WindowMessage) -> Bool {
+        guard let body = try? JSONEncoder().encode(m) else { return false }
+        return sendSealedSync(WindowWire.tagged(WindowWire.json, body))
+    }
+
     func receiveSecureObject<T: Decodable>(_ type: T.Type) async throws -> T {
         try JSONDecoder().decode(type, from: try await receiveSecure())
     }

@@ -28,6 +28,7 @@ struct SettingsView: View {
     // Live cross-window mirror of the accept-control switch (see ContentView).
     @AppStorage(AppSettings.Keys.control) private var acceptControl = false
     @AppStorage(AppSettings.Keys.keepAwake) private var keepAwake = false
+    @AppStorage(AppSettings.Keys.remoteWindows) private var remoteWindows = false
 
     var body: some View {
         TabView {
@@ -123,6 +124,14 @@ struct SettingsView: View {
                 Text("Presence")
             } footer: {
                 Text("Posts a harmless F15 keystroke every few minutes so this Mac stays marked active in Teams/Slack. Local only; nothing is sent to another Mac. Needs Accessibility — a managed (MDM) Mac may block it.")
+            }
+            Section {
+                Toggle("Remote windows", isOn: $remoteWindows)
+                    .onChange(of: remoteWindows) { on in settings.remoteWindowsEnabled = on }
+            } header: {
+                Text("Experimental")
+            } footer: {
+                Text("Show a window from another Mac here and use it, or share this Mac's windows with Macs you trust. Off: the Windows button and sharing are hidden, other Macs can't ask for windows, and everything else works as before. Turn it on on both Macs.")
             }
         }
         .groupedForm()

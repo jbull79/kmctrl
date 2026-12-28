@@ -1,6 +1,22 @@
 # KMctrl — remote windows (design notes)
 
-Date: 2026-11-10. Status: **parked**. Documentation only; no implementation on this branch yet.
+Date: 2026-11-10, revised 2026-12-23. Status: phases 1 and 2 (view one window, then
+mouse and keyboard) **built, awaiting a hardware test**, on top of 1.1.3. The link precondition below is met: 1.1.1–1.1.3 run
+reliably on Joe's pair.
+
+## Switch
+
+The whole feature sits behind **Settings → General → Experimental → Remote windows**
+(`kmctrl.feature.remoteWindows`), off by default. While it is off:
+
+- the main window shows no Windows… button and no sharing controls;
+- a window request from another Mac is refused with "Remote windows is turned off on …",
+  before anything about this Mac's windows is read or sent;
+- nothing is captured, encoded or injected, and control, clipboard, logs and updates work
+  exactly as before.
+
+Turning it off while windows are open closes them on the viewer and stops every share on the
+source. Sharing (`kmctrl.shareWindows`) is a second switch inside it, also off by default.
 
 ## Idea
 
@@ -48,6 +64,39 @@ On two unmanaged Macs, both directions work with the same code.
   device can breach company policy. That is the user's decision, not the app's. The source
   shows a clear indicator while any window is being shared.
 
+## Speed (2026-12-23)
+
+Joe wants it as fast as possible. TailRemote (LewisOrton/tailremote, AGPL-3.0) is the fastest
+open remote desktop for the Mac, so its media path was studied. Only ideas were taken; no code
+is copied or linked, because AGPL code would put KMctrl under the AGPL.
+
+What makes it fast, and what KMctrl does with each idea:
+
+| TailRemote | KMctrl |
+|---|---|
+| ScreenCaptureKit delivers NV12 (`420v`) IOSurface frames, which go straight into the encoder: no colour conversion, no copy | Same |
+| `minimumFrameInterval` a little under the frame period, so a frame that lands early is not skipped | Same, 0.85 of the period |
+| Frames with status *idle* are dropped: an unchanged window sends nothing | Same |
+| After motion stops, the last frame is encoded again a few times (28–120 ms apart), so the low-latency rate control can sharpen a picture it blurred while things moved | Same: 3 repeats at 50, 120 and 250 ms |
+| H.264 with VideoToolbox's low-latency rate control (HEVC can't use it), hardware only, real time, no frame reordering, no frame delay, speed over quality, keyframes only on request | Same, Constrained High profile |
+| Its own UDP stack (RTP, NACK, retransmit, keyframe requests, congestion estimate, pacer) | Not now. Over Ethernet on one LAN, loss is close to zero, and TCP with a short send queue is as fast. A UDP path stays an option if Wi-Fi proves poor |
+| Viewer: no jitter buffer, playout delay 0 | Viewer feeds compressed frames to `AVSampleBufferDisplayLayer` with *display immediately*: hardware decode, no queue |
+| Cursor sent as a shape name, drawn by the viewer | Same |
+
+What keeps a slow link from adding delay:
+
+- **Short kernel queue**: `TCP_NOTSENT_LOWAT` at 64 KB. KMctrl waits for the socket to take
+  more before handing it the next frame, so frames wait in KMctrl, where old ones can be
+  dropped, not in the kernel, where they can't.
+- **Drop, then recover**: at most 2 frames wait to be sent. A newer frame that finds the queue
+  full is dropped, and the encoder is asked for a keyframe; frames are dropped until it
+  arrives, so the picture never decodes from a missing frame.
+- **Interactive video class** on the socket (`NET_SERVICE_TYPE_VI`), so Wi-Fi power saving
+  doesn't batch it.
+
+The viewer's window subtitle shows frames per second, megabits per second, and an estimate of
+the delay: time on the source from screen to socket, plus half the round trip.
+
 ## How it works
 
 ### Capture and encode (source)
@@ -66,13 +115,17 @@ On two unmanaged Macs, both directions work with the same code.
 
 ### Transport
 
-- **Own connection**: video uses its own TCP connection, with a new session kind
-  (`SessionKind.window`) on the existing signed handshake. It never shares the control link,
-  because a large video frame must not delay input (head-of-line blocking).
+- **Own connection**: each shared window uses its own TCP connection, with a new session
+  kind (`SessionKind.window`) on the existing signed handshake. It never shares the control
+  link, because a large video frame must not delay control input. The window's own input
+  travels the other way on the same connection; TCP's two directions don't block each other.
+- **Trust**: only Macs already trusted for control can view windows. There is no new prompt.
 - **Encryption**: each frame is sealed with AES-GCM under the session key, like every other
   link today. Window contents never travel in clear text.
-- **Framing**: a length prefix, then a sealed payload: a small header (window id, frame
-  number, size, keyframe flag) followed by the NAL units.
+- **Framing**: a length prefix, then a sealed payload whose first byte says what it is:
+  JSON (window list, input, cursor shape, ping) or a video frame. A frame is a binary header
+  (keyframe flag, number, time spent on the source, pixel and point size, and on keyframes the
+  H.264 parameter sets) followed by the encoded picture.
 - **Reconnect**: same rules as the control link from 0.8.22. A lost stream comes back on its
   own, and the viewer asks for a keyframe on reconnect.
 
@@ -91,10 +144,22 @@ On two unmanaged Macs, both directions work with the same code.
 - **Mapping**: viewer points are mapped to the source window's global position using
   `source point = window origin + viewer point × scale`. This is a pure function and gets
   unit tests for Retina, multiple displays and windows partly off-screen.
-- **Focus first**: before replaying input, the source activates the app and raises the
-  window through AX (`kAXRaiseAction`). Input goes to screen positions (`CGEvent` on
-  `.cghidEventTap`, as `ControlInjector` does), so the window has to be frontmost.
+- **Focus first**: before replaying a click, the source brings the app to the front. Input
+  goes to screen positions (`CGEvent` on `.cghidEventTap`, as `ControlInjector` does), so the
+  window has to be on top.
+  - KMctrl is sandboxed, and the sandbox doesn't let it raise one particular window of another
+    app through AX. If another window of the same app covers the shared one on the source, a
+    click lands on the covering window. The first click on an uncovered window raises it as
+    usual.
 - **Typing**: keyboard input reuses the existing layout-independent typing path.
+- **Input scope**: a viewer reaches the shared window's app and nothing else, even when
+  control is off on the source.
+  - Keys and modifier changes go to that process only (`CGEventPostToPid`), so system shortcuts
+    such as ⌘Tab, ⌘Space or Mission Control never fire. Flags are masked to modifier bits.
+  - A press or scroll goes through only when the frontmost visible window at that point belongs
+    to the app (system overlays are looked through). A covered press first brings the app
+    forward and re-checks for up to 200 ms, then is dropped.
+  - Drags and releases go through only for a press that went through.
 - **Cursor**: the source sends cursor-shape changes, and the viewer sets the matching
   `NSCursor`.
 
@@ -174,7 +239,7 @@ proven on hardware.
 
 ## Platform
 
-- macOS 13 deployment target. ScreenCaptureKit window capture and VideoToolbox low-latency
-  encoding are both available.
+- KMctrl runs on macOS 12.0 and later. Sharing a window needs macOS 12.3, where
+  ScreenCaptureKit arrived; on 12.0–12.2 the source says so. Viewing needs nothing new.
 - The app stays sandboxed. ScreenCaptureKit and VideoToolbox both work in the sandbox; the
   Screen Recording grant is a TCC permission, not an entitlement.

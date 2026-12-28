@@ -10,7 +10,7 @@ other machine without admin rights.
 
 ## Download
 
-**[⬇ KMctrl 1.1.3 — download the app](https://github.com/jbull79/kmctrl/releases/download/v1.1.3/KMctrl-1.1.3.zip)** · [all releases](https://github.com/jbull79/kmctrl/releases)
+**[⬇ KMctrl 1.2 — download the app](https://github.com/jbull79/kmctrl/releases/download/v1.2/KMctrl-1.2.zip)** · [all releases](https://github.com/jbull79/kmctrl/releases)
 
 Unsigned, ad-hoc, **macOS 12 Monterey or later, Apple Silicon and Intel** (one universal app).
 macOS quarantines downloaded unsigned apps — clear it (no admin needed on your own files):
@@ -76,6 +76,13 @@ If it still won't open, your MDM enforces Gatekeeper — build locally in Xcode 
 - **Logs from both Macs** — Settings → Diagnostics → Save Logs (or `open -g -b com.kmctrl.KMctrl
   kmctrl://logs`) writes this Mac's log, and each other Mac's over its open session, to
   `~/Library/Logs/KMctrl`. KMctrl's own log only; keystrokes and clipboard contents are never logged.
+- **Remote windows (experimental, off by default)** — show one window from another Mac here and
+  use it with this Mac's keyboard and mouse. Turn on **Settings → General → Experimental → Remote
+  windows** on both Macs; on the Mac whose window you want, also turn on **Share windows with
+  trusted Macs** and allow Screen Recording (macOS 12.3 or later there). Only Macs already trusted
+  for control can view, and their clicks and typing reach only the shared window's app. Hardware
+  H.264, shown as soon as it's decoded; on a slow link it drops frames rather than falling behind.
+  Off, it changes nothing else.
 - **Log on disk** — while diagnostics logging is on, KMctrl also writes its log to
   `~/Library/Logs/KMctrl/KMctrl.log` as it happens, so a crash or restart doesn't lose it. Keeps
   the last 24 hours, at most 20 MB. On by default; Settings → Diagnostics turns it off and deletes it.
@@ -111,7 +118,7 @@ across rebuilds (no Apple Developer account needed).
 
 ## Status
 
-1.1.3. The networking/crypto core started out vendored from NetCatch; KMctrl's logic (protocol,
+1.2. The networking/crypto core started out vendored from NetCatch; KMctrl's logic (protocol,
 hand-off geometry, key/media-key mapping, clipboard, transport, logs) is covered by
 `KMctrlTests`. Design notes live in `docs/superpowers/specs`.
 

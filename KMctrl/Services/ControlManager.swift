@@ -48,6 +48,7 @@ final class ControlManager: ObservableObject {
     let settings: AppSettings
     let receiver = ReceiverServer()
     let discovery = DiscoveryService()
+    let windowShare: WindowShareService
     let trust = TrustStore()
     let readiness = ControlReadiness()
     let clipboard: ClipboardSync
@@ -87,6 +88,7 @@ final class ControlManager: ObservableObject {
 
     init(settings: AppSettings) {
         self.settings = settings
+        windowShare = WindowShareService(settings: settings)
         // Transport is wired by AppModel (control link, either direction).
         clipboard = ClipboardSync(isEnabled: { settings.clipboardSyncEnabled }) { _, _ in throw LinkError.notReady }
         receiver.onIncoming = { [weak self] link in self?.handleIncoming(link) }
@@ -187,6 +189,9 @@ final class ControlManager: ObservableObject {
                     if !self.trust.isTrusted(fp) { self.trust.trust(fp, name: link.remoteName) }
                     link.setLowLatency()
                     await self.runControlReceive(link: link)
+                case .window:
+                    // Only Macs already trusted for control; no new prompt.
+                    await self.windowShare.accept(link, trusted: self.trust.isTrusted(link.remoteFingerprint))
                 }
             } catch {
                 DebugLog.log("incoming: failed — \(error.localizedDescription)", .warn)

@@ -13,6 +13,7 @@ final class AppModel: ObservableObject {
     let keepAwake = KeepAwake()      // local presence keep-alive
     let hotkey: HotkeyMonitor        // ⌃⌥⌘K re-grab
     let updates = UpdateChecker()    // daily GitHub release check
+    let windowViewers = WindowViewerService()   // windows shown here from other Macs
     /// The main window, captured when ContentView first appears. SwiftUI keeps it alive
     /// when closed, so the re-grab hotkey can bring it back from menu-bar-only use.
     weak var mainWindow: NSWindow?
@@ -49,6 +50,17 @@ final class AppModel: ObservableObject {
             .sink { hub.placementsChanged($0) }
             .store(in: &bag)
         LogExchange.shared.deviceName = { settings.deviceName }
+        // Remote windows sits behind its own switch; turning it off ends whatever it has open.
+        let viewers = windowViewers, share = manager.windowShare
+        viewers.isEnabled = { settings.remoteWindowsEnabled }
+        settings.$remoteWindowsEnabled
+            .removeDuplicates()
+            .sink { on in
+                guard !on else { return }
+                viewers.closeAll()
+                share.stopAll()
+            }
+            .store(in: &bag)
         // Marks each launch in the log on disk, which runs on across restarts.
         let info = Bundle.main.infoDictionary
         DebugLog.log("app: KMctrl \(info?["CFBundleShortVersionString"] as? String ?? "?") (\(info?["CFBundleVersion"] as? String ?? "?")) started, macOS \(ProcessInfo.processInfo.operatingSystemVersionString)")
@@ -172,6 +184,8 @@ extension View {
             .environmentObject(model.manager.discovery)
             .environmentObject(model.hub)
             .environmentObject(model.updates)
+            .environmentObject(model.windowViewers)
+            .environmentObject(model.manager.windowShare)
     }
 }
 

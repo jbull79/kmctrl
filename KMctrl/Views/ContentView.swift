@@ -7,6 +7,10 @@ struct ContentView: View {
     @EnvironmentObject private var manager: ControlManager
     @EnvironmentObject private var discovery: DiscoveryService
     @EnvironmentObject private var hub: ControlHub
+    @EnvironmentObject private var windowViewers: WindowViewerService
+    @EnvironmentObject private var windowShare: WindowShareService
+    @AppStorage(AppSettings.Keys.shareWindows) private var shareWindows = false
+    @AppStorage(AppSettings.Keys.remoteWindows) private var remoteWindows = false
     // Mirror the accept-control switch through UserDefaults so every window (main, Settings,
     // menu bar) refreshes live — @Published alone doesn't redraw a non-key background window.
     @AppStorage(AppSettings.Keys.control) private var acceptControl = false
@@ -23,6 +27,10 @@ struct ContentView: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         .navigationTitle("KMctrl")
+        .sheet(item: Binding(get: { windowViewers.picking },
+                             set: { if $0 == nil { windowViewers.cancelPicking() } })) { _ in
+            WindowPickerSheet(service: windowViewers)
+        }
         .alert("Allow keyboard & mouse control?", isPresented: Binding(
             get: { manager.pendingControlRequest != nil },
             set: { if !$0 { manager.resolveControlPending(false) } })
@@ -83,6 +91,10 @@ struct ContentView: View {
                 }
             }
             Spacer()
+            if remoteWindows {
+                Button("Windows…") { windowViewers.choose(from: peer, localName: settings.deviceName) }
+                    .help("Show a window from \(peer.name) here, and use it with this Mac's keyboard and mouse")
+            }
             Button("Control") { hub.connect(to: peer, localName: settings.deviceName) }
                 .disabled((hub.host(named: peer.name)?.state ?? .idle) != .idle)
         }
@@ -115,6 +127,33 @@ struct ContentView: View {
                 }
             Text("Window mode needs no permissions. Edge mode (bump a screen edge) needs Accessibility + Input Monitoring — grant them in Settings → Control.")
                 .font(.caption).foregroundStyle(.secondary)
+            if remoteWindows {
+                Divider().padding(.vertical, Theme.s1)
+                ForEach(windowShare.sharing, id: \.self) { line in
+                    HStack(spacing: Theme.s2) {
+                        StatusDot(color: .orange)
+                        Text("Sharing \(line)").fontWeight(.medium).lineLimit(2)
+                        Spacer()
+                    }
+                }
+                if !windowShare.sharing.isEmpty {
+                    Button("Stop sharing windows") { windowShare.stopAll() }
+                        .buttonStyle(.borderedProminent).controlSize(.small)
+                }
+                Toggle("Share windows with trusted Macs", isOn: $shareWindows)
+                    .toggleStyle(.switch)
+                    .onChange(of: shareWindows) { on in
+                        settings.shareWindows = on
+                        if on, !CGPreflightScreenCaptureAccess() { CGRequestScreenCaptureAccess() }
+                        if !on { windowShare.stopAll() }
+                    }
+                if shareWindows, let why = WindowShareService.blocker(thisMac: settings.deviceName) {
+                    Text(why).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text("A trusted Mac can show one of this Mac's windows and use it. Its clicks and typing reach only that window's app. Needs Screen Recording and Accessibility here.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
         }
         .padding(Theme.s3)
         .background(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous).fill(Theme.cardFill))
